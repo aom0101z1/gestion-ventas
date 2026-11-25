@@ -120,6 +120,10 @@
         if (window.InvoiceStorage) await window.InvoiceStorage.init();
         if (window.PricingManager && !window.PricingManager.loaded) await window.PricingManager.init();
         if (window.BookManager && !window.BookManager.loaded) await window.BookManager.init();
+        // Grupos 2.0: franja · profesor · libro de cada grupo, para la ficha, la lista y el buscador (25 Nov 2026)
+        if (window.GroupsManager2 && !window.GroupsManager2.initialized) {
+            try { await window.GroupsManager2.init(); } catch (e) { console.warn('Grupos 2.0:', e); }
+        }
         if (window.PaymentExceptionsManager && !window.PaymentExceptionsManager.loaded) {
             await window.PaymentExceptionsManager.load();
         }
@@ -487,12 +491,13 @@
     // paymentReceipts/{autoId} (this module's third and last allowed write).
 
     const RECEIPT_FN_URL = 'https://us-central1-tutorbox-4d7c9.cloudfunctions.net/readReceipt';
-    // TODO(founder): fill with the school's REAL destination accounts, e.g.
-    //   { provider: 'Nequi', name: 'Ciudad Bilingüe', account: '3242973737' },
-    //   { provider: 'Bancolombia', name: 'Ciudad Bilingüe SAS', account: '00000000000' },
-    // Matching uses the last 4 digits (receipts often mask the rest) or, without digits, the name.
-    // While this list is empty every receipt shows "⚠️ cuenta destino no configurada".
-    const SCHOOL_ACCOUNTS = [];
+    // The school's REAL destination accounts (founder, 26 Oct 2026). Matching uses the last 4 digits
+    // (receipts often mask the rest) or, without digits, the name. Bre-B key = the same Nequi number.
+    const SCHOOL_ACCOUNTS = [
+        { provider: 'Nequi', name: 'Alexander Osorio Munera', account: '3242973737' },
+        { provider: 'Bre-B', name: 'Alexander Osorio Munera', account: '@3242973737' },
+        { provider: 'Bancolombia', name: 'Alexander Osorio Munera', account: '72300002432' }, // ahorros 723-000024-32
+    ];
     const RC_MAX_DAYS = 45;              // older receipts get a ⚠️
     const RC_MAX_PX = 1600;              // client-side downscale before sending
     const RC_MAX_BYTES = 6 * 1024 * 1024;
@@ -1256,7 +1261,8 @@
         if (!q) return all;
         const qDigits = q.replace(/\D/g, '');
         return all.filter(s => {
-            const hay = [s.nombre, s.loginCode, s.numDoc, s.grupo, s.grupo2, s.correo, s.acudiente]
+            const hay = [s.nombre, s.loginCode, s.numDoc, s.grupo, s.grupo2, s.correo, s.acudiente,
+                ...groupsOf(s).map(g => groupText(g))]
                 .map(v => String(v ?? '').toLowerCase());
             if (hay.some(v => v.includes(q))) return true;
             if (qDigits.length >= 3 && String(s.telefono || '').replace(/\D/g, '').includes(qDigits)) return true;
@@ -1266,6 +1272,71 @@
 
     function groupsOf(s) {
         return [s.grupo, s.grupo2].map(g => String(g ?? '').trim()).filter(Boolean);
+    }
+
+    // ── Grupo con su contexto (franja · horario · profesor · libro · nivel · tipo) desde Grupos 2.0 ──
+    // El fundador quiere ver en qué grupo estudia cada uno sin abrir "Editar datos" (25 Nov 2026).
+    function groupRec(gid) {
+        const n = parseInt(String(gid), 10);
+        if (!Number.isFinite(n) || !window.GroupsManager2?.groups) return null;
+        return window.GroupsManager2.groups.get(n) || null;
+    }
+    function h12(t) {
+        const m = String(t || '').match(/^(\d{1,2}):(\d{2})/);
+        if (!m) return '';
+        const h = Number(m[1]), mm = m[2];
+        return `${h % 12 || 12}${mm === '00' ? '' : ':' + mm}`;
+    }
+    function ampm(t) { const h = Number(String(t || '').slice(0, 2)); return Number.isFinite(h) ? (h >= 12 ? 'pm' : 'am') : ''; }
+    /** "L-Mi-V 6:30–8:30 pm" · "Sáb 8–12 am" */
+    function groupSchedule(g) {
+        const days = g.daysShort || (window.GroupsManager2?.getDaysShort ? window.GroupsManager2.getDaysShort(g.days || []) : (g.days || []).join('-'));
+        const a = h12(g.startTime), b = h12(g.endTime);
+        const hours = a && b ? `${a}${ampm(g.startTime) !== ampm(g.endTime) ? ' ' + ampm(g.startTime) : ''}–${b} ${ampm(g.endTime)}` : (a ? `${a} ${ampm(g.startTime)}` : '');
+        return [days, hours].filter(Boolean).join(' ');
+    }
+    function teacherShort(name) {
+        const w = String(name || '').replace(/^teacher\s+/i, '').trim().split(/\s+/).filter(Boolean);
+        if (!w.length) return 'Sin profesor';
+        const f = w[0].toLowerCase();
+        return f.charAt(0).toUpperCase() + f.slice(1);
+    }
+    function groupBook(g) {
+        const book = g.book != null && g.book !== '' ? (typeof trialsBookShort === 'function' ? trialsBookShort(g.book) : 'Book ' + g.book) : '';
+        const cefr = typeof trialsCefr === 'function' ? trialsCefr(g.book) : '';
+        return [book ? `${book}${g.unit ? ' U' + g.unit : ''}` : '', cefr].filter(Boolean).join(' · ');
+    }
+    function groupKind(g) {
+        const k = String(g.ageCategory || '').toLowerCase();
+        if (k.startsWith('ninos')) return 'Kids';
+        if (k.startsWith('jovenes')) return 'Teens';
+        if (k === 'adultos') return 'Adultos';
+        return '';
+    }
+    /** Texto plano para buscar: "120 Diana Marcela Ramírez Sánchez L-Mi-V 6:30–8:30 pm Book 3 U1 A2 Adultos noche" */
+    function groupText(gid) {
+        const g = groupRec(gid);
+        if (!g) return String(gid);
+        const sched = groupSchedule(g);
+        const franja = /^S/.test(String(g.daysShort || '')) || (g.days || []).every(d => d === 'Sábado')
+            ? (String(g.startTime || '') < '12:00' ? 'sábado mañana' : 'sábado tarde')
+            : (String(g.startTime || '') >= '18:00' ? 'noche' : 'tarde');
+        return [g.groupId, g.teacherName, sched, groupBook(g), groupKind(g), franja, g.room].filter(Boolean).join(' ');
+    }
+    /** Chip corto para la lista: "📚 120 · Diana · L-Mi-V 6:30 pm" */
+    function groupChipShort(gid) {
+        const g = groupRec(gid);
+        if (!g) return `📚 ${esc(gid)}`;
+        const days = g.daysShort || '';
+        const start = h12(g.startTime) ? `${h12(g.startTime)} ${ampm(g.startTime)}` : '';
+        return `<span title="${esc(groupText(gid))}">📚 ${esc(g.groupId)} · ${esc(teacherShort(g.teacherName))}${days || start ? ' · ' + esc([days, start].filter(Boolean).join(' ')) : ''}</span>`;
+    }
+    /** Fila completa para la ficha. */
+    function groupRowFull(gid) {
+        const g = groupRec(gid);
+        if (!g) return `<span class="su-tag">📚 ${esc(gid)}</span> <span class="su-muted">(sin datos en Grupos 2.0)</span>`;
+        const bits = [groupSchedule(g), g.teacherName || 'Sin profesor', groupBook(g), groupKind(g)].filter(Boolean);
+        return `<div class="su-grp"><span class="su-tag">📚 ${esc(g.groupId)}</span> <span class="su-grp-txt">${bits.map(esc).join(' <span class="su-muted">·</span> ')}</span>${g.status === 'inactive' ? ' <b style="color:#b91c1c;">grupo inactivo</b>' : ''}</div>`;
     }
 
     function renderList() {
@@ -1315,7 +1386,7 @@
                         <span style="display:flex;gap:0.3rem;align-items:center;flex-shrink:0;">${sentMark}${chip}</span>
                     </div>
                     <div class="su-item-sub">
-                        ${groups.length ? groups.map(g => `📚 ${esc(g)}`).join(' · ') : '<span class="su-muted">Sin grupo</span>'}
+                        ${groups.length ? groups.map(groupChipShort).join(' · ') : '<span class="su-muted">Sin grupo</span>'}
                         · DP ${esc(s.diaPago || '—')}
                         · ${s.tipoPago === 'POR_HORAS' ? `${money(s.valorHora)}/h` : money(window.getStudentMonthlyTotal(s))}
                         ${inactive ? ' · <b style="color:#b91c1c;">Inactivo</b>' : ''}
@@ -1513,7 +1584,7 @@
                         ${field('Acudiente', esc([s.acudiente, s.docAcudiente].filter(Boolean).join(' · ') || '—'))}
                         ${colegio ? field('Colegio', esc(colegio)) : ''}
                         ${field('Inicio de clases', fmtDate(s.fechaInicio))}
-                        ${field('Grupo(s)', groups.length ? groups.map(g => `<span class="su-tag">📚 ${esc(g)}</span>`).join(' ') : '<span class="su-muted">Sin grupo</span>')}
+                        ${field('Grupo(s)', groups.length ? groups.map(groupRowFull).join('') : '<span class="su-muted">Sin grupo</span>')}
                         ${field('TutorBox', [
                             s.loginCode ? `<span class="su-code">🎟️ ${esc(s.loginCode)}</span>` : '<span class="su-muted">sin código</span>',
                             tbxHref ? `<a class="su-link" href="${tbxHref}" target="_blank" rel="noopener">ver en tutorbox.app</a>` : '',
@@ -2048,6 +2119,8 @@
         .su-lbl { width:118px; flex-shrink:0; color:var(--su-muted); font-size:0.8rem; }
         .su-val { flex:1; min-width:0; overflow-wrap:anywhere; }
         .su-tag { background:#10b981; color:#fff; padding:0.1rem 0.4rem; border-radius:4px; font-size:0.78rem; font-weight:600; }
+        .su-grp { display:flex; gap:0.4rem; align-items:baseline; flex-wrap:wrap; padding:0.1rem 0; }
+        .su-grp-txt { font-size:0.85rem; color:#1f2937; }
         .su-code { background:#fef3c7; color:#92400e; padding:0.1rem 0.45rem; border-radius:6px; font-family:monospace; font-weight:800; letter-spacing:0.06em; border:1px solid #fcd34d; }
         .su-dp2 { width:64px; padding:0.25rem; text-align:center; border-radius:4px; font-weight:800; border:1px solid #d1d5db; color:#7c3aed; background:#faf5ff; }
         .su-dp2-zero { border:2px solid #6d28d9; color:#fff; background:#7c3aed; }
