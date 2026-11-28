@@ -50,6 +50,9 @@ function addSchoolButtons() {
         { name: 'Nómina', icon: '💼', color: '#0ea5e9', func: 'Payroll', perm: 'nomina', adminOnly: true },
         // { name: 'Grupos', icon: '📚', color: '#8b5cf6', func: 'Groups' }, // Hidden - replaced by Grupos 2.0, but groups.js still loaded for attendance.js dependency
         { name: 'Grupos 2.0', icon: '🎓', color: '#667eea', func: 'Grupos2', perm: 'groups', directorOnly: true },
+        // 📚 read-only board of the active groups for sales (grupos-activos.js, 26 Nov 2026):
+        // level · teacher · seats · students · attendance. salesOk like Estudiantes unificado.
+        { name: 'Grupos activos', icon: '📚', color: '#0f8f7f', func: 'GruposActivos', perm: 'gruposActivos', salesOk: true },
         { name: 'Empleados 2.0', icon: '👔', color: '#14b8a6', func: 'Employees', perm: 'employees', directorOnly: true },
         { name: 'Profesores 2.0', icon: '👩‍🏫', color: '#f59e0b', func: 'Teachers', perm: 'teachers' },
         { name: 'Asistencia', icon: '📋', color: '#ef4444', func: 'Attendance', perm: 'attendance' },
@@ -219,7 +222,7 @@ function openModule(moduleName) {
     // Create header
     container.innerHTML = `
         <div style="background: #f3f4f6; padding: 1rem; border-bottom: 1px solid #e5e7eb; display: flex; justify-content: space-between; align-items: center;">
-            <h2 style="margin: 0;">${moduleName === 'Trials' ? '🧪 Clases de prueba' : moduleName === 'StudentsUnified' ? '🧑‍🎓 Estudiantes unificado' : `📚 ${moduleName} Module`}</h2>
+            <h2 style="margin: 0;">${moduleName === 'Trials' ? '🧪 Clases de prueba' : moduleName === 'StudentsUnified' ? '🧑‍🎓 Estudiantes unificado' : moduleName === 'GruposActivos' ? '📚 Grupos activos' : `📚 ${moduleName} Module`}</h2>
             <button onclick="document.getElementById('schoolModuleView').style.display='none'"
                     style="padding: 0.5rem 1rem; background: #dc2626; color: white; border: none; border-radius: 4px; cursor: pointer;">
                 ✖️ Cerrar

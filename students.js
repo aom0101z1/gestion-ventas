@@ -656,6 +656,14 @@ function renderStudentForm(student = null) {
                     </div>
 
                     <div class="form-group">
+                        <label>Curso (idioma)</label>
+                        <select id="stuIdioma">
+                            ${[['Inglés', 'Inglés'], ['Español', 'Español (para extranjeros)'], ['Francés', 'Francés']].map(([v, l]) =>
+                                `<option value="${v}" ${(student?.idioma || 'Inglés') === v ? 'selected' : ''}>${l}</option>`).join('')}
+                        </select>
+                    </div>
+
+                    <div class="form-group">
                         <label>Modalidad</label>
                         <select id="stuModalidad" onchange="handleModalidadChange()">
                             <option value="">Seleccionar</option>
@@ -1857,6 +1865,7 @@ async function saveStudentForm(studentId) {
             valor2: valor2,
             cursoTipo: document.getElementById('stuCursoTipo')?.value || '',
             cursoTipo2: document.getElementById('stuCursoTipo2')?.value || '',
+            idioma: document.getElementById('stuIdioma')?.value || 'Inglés', // 🌎 curso: Inglés · Español · Francés (26 Nov 2026)
             modalidad: document.getElementById('stuModalidad').value,
             modalidadDetalle: document.getElementById('stuModalidadDetalle').value,
             tipoPago: tipoPago,

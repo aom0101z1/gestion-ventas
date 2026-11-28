@@ -44,7 +44,36 @@ const PaymentConfig = {
                 endDate: "2026-12-07",
                 months: ['julio', 'agosto', 'septiembre', 'octubre', 'noviembre']
             }
+        },
+        // 2027 (26 Nov 2026, fundador: empezar a matricular para 2027). Clases desde el 25 de
+        // enero de 2027; los meses que cubre cada semestre siguen el patrón 2025–2026.
+        2027: {
+            semester1: {
+                name: "Semestre 1 2027",
+                startDate: "2027-01-25",
+                endDate: "2027-06-30",
+                months: ['febrero', 'marzo', 'abril', 'mayo', 'junio']
+            },
+            semester2: {
+                name: "Semestre 2 2027",
+                startDate: "2027-07-01",
+                endDate: "2027-12-07",
+                months: ['julio', 'agosto', 'septiembre', 'octubre', 'noviembre']
+            }
         }
+    },
+
+    // Años con semestres definidos (los selectores de pago se arman de aquí: al agregar un
+    // año arriba aparece solo en "Semestre Académico" y "2 Semestres").
+    semesterYears: function() {
+        return Object.keys(this.semesters).map(Number).sort((a, b) => a - b);
+    },
+    // Años para filtros e historiales: desde 2024 hasta el último año con semestres.
+    yearList: function() {
+        const last = Math.max(new Date().getFullYear(), ...this.semesterYears());
+        const out = [];
+        for (let y = 2024; y <= last; y++) out.push(y);
+        return out;
     },
 
     // Holiday periods - no payment required during these months
@@ -2334,9 +2363,7 @@ function renderPaymentHistoryContent(studentId, history, stats, year = 2025) {
                 <h4 style="margin: 0; color: #1f2937; font-size: 16px;">📅 Historial de Pagos ${year}</h4>
                 <select onchange="changeHistoryYear('${studentId}', this.value)"
                         style="padding: 6px 12px; border: 1px solid #d1d5db; border-radius: 6px; background: white;">
-                    <option value="2026"${year == 2026 ? ' selected' : ''}>2026</option>
-                    <option value="2025"${year == 2025 ? ' selected' : ''}>2025</option>
-                    <option value="2024"${year == 2024 ? ' selected' : ''}>2024</option>
+                    ${PaymentConfig.yearList().reverse().map(y => `<option value="${y}"${year == y ? ' selected' : ''}>${y}</option>`).join('')}
                 </select>
             </div>
             
@@ -2656,10 +2683,8 @@ function renderPaymentModal(student) {
                         <label>Seleccionar Semestre Académico</label>
                         <select id="academicSemesterSelect" onchange="selectAcademicSemester()">
                             <option value="">Seleccionar...</option>
-                            <option value="2025-1">Semestre 1 2025 (Feb-Jun)</option>
-                            <option value="2025-2">Semestre 2 2025 (Jul-Dic)</option>
-                            <option value="2026-1">Semestre 1 2026 (Feb-Jun)</option>
-                            <option value="2026-2">Semestre 2 2026 (Jul-Dic)</option>
+                            ${PaymentConfig.semesterYears().map(y => `<option value="${y}-1">Semestre 1 ${y} (Feb-Jun)</option>
+                            <option value="${y}-2">Semestre 2 ${y} (Jul-Dic)</option>`).join('')}
                         </select>
                     </div>
 
@@ -2668,8 +2693,7 @@ function renderPaymentModal(student) {
                         <label>Seleccionar Año (2 Semestres Completos)</label>
                         <select id="twoSemestersYearSelect" onchange="selectTwoSemesters()">
                             <option value="">Seleccionar año...</option>
-                            <option value="2025">2025 - Semestre 1 (Feb-Jun) + Semestre 2 (Jul-Dic)</option>
-                            <option value="2026">2026 - Semestre 1 (Feb-Jun) + Semestre 2 (Jul-Dic)</option>
+                            ${PaymentConfig.semesterYears().map(y => `<option value="${y}">${y} - Semestre 1 (Feb-Jun) + Semestre 2 (Jul-Dic)</option>`).join('')}
                         </select>
                         <div id="twoSemestersSummary" style="display: none; margin-top: 8px; padding: 10px; background: #f0fdf4; border: 1px solid #86efac; border-radius: 6px; font-size: 0.875rem;">
                             <strong style="color: #166534;">✅ Meses incluidos:</strong>
@@ -3701,6 +3725,14 @@ window.selectAcademicSemester = function() {
     const semesterData = PaymentConfig.semesters[year]?.[semesterKey];
 
     if (semesterData) {
+        // The month grid must show the semester's year first (26 Nov 2026): choosing
+        // "Semestre 1 2027" in December 2026 found no 2027 checkboxes and selected nothing.
+        const yearSelector = document.getElementById('monthYearSelector');
+        if (yearSelector && String(yearSelector.value) !== String(year)) {
+            yearSelector.value = year;
+            changeMonthYearDisplay();
+        }
+
         // Clear all checkboxes first
         document.querySelectorAll('.month-checkbox').forEach(cb => cb.checked = false);
 
@@ -3994,9 +4026,7 @@ window.loadPaymentsTab = async function() {
                                 </label>
                                 <select id="yearFilter" onchange="filterPayments()" style="width: 100%; padding: 0.5rem; border: 1px solid #d1d5db; border-radius: 6px; font-size: 0.875rem;">
                                     <option value="" selected>Todos los años</option>
-                                    <option value="2025">2025</option>
-                                    <option value="2024">2024</option>
-                                    <option value="2026">2026</option>
+                                    ${PaymentConfig.yearList().reverse().map(y => `<option value="${y}">${y}</option>`).join('')}
                                 </select>
                             </div>
                         </div>
@@ -5643,9 +5673,7 @@ window.openEditPaymentModal = async function(paymentId, studentId) {
                                 Año
                             </label>
                             <select id="editPaymentYear" style="width: 100%; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px;">
-                                <option value="2024" ${payment.year == 2024 ? 'selected' : ''}>2024</option>
-                                <option value="2025" ${payment.year == 2025 ? 'selected' : ''}>2025</option>
-                                <option value="2026" ${payment.year == 2026 ? 'selected' : ''}>2026</option>
+                                ${PaymentConfig.yearList().map(y => `<option value="${y}" ${payment.year == y ? 'selected' : ''}>${y}</option>`).join('')}
                             </select>
                         </div>
                     </div>

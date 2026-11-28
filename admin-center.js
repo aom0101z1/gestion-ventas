@@ -31,6 +31,8 @@ const SYSTEM_MODULES = [
   { id: 'finance', name: 'Finanzas', icon: '💵', color: '#14b8a6' },
   { id: 'nomina', name: 'Nómina', icon: '💼', color: '#0ea5e9' },
   { id: 'groups', name: 'Grupos 2.0', icon: '🎓', color: '#8b5cf6' },
+  // 📚 read-only board of active groups for sales (grupos-activos.js)
+  { id: 'gruposActivos', name: 'Grupos activos (consulta)', icon: '📚', color: '#0f8f7f' },
   { id: 'employees', name: 'Empleados 2.0', icon: '👔', color: '#14b8a6' },
   { id: 'teachers', name: 'Profesores 2.0', icon: '👩‍🏫', color: '#f59e0b' },
   { id: 'attendance', name: 'Asistencia', icon: '✅', color: '#06b6d4' }
