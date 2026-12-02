@@ -87,6 +87,58 @@ const PaymentConfig = {
         return this.holidays.some(h => h.year === year && h.month === month.toLowerCase());
     },
 
+    // ── Inicio del año académico (2 Dic 2026, fundador) ───────────────────────────────
+    // 2027: las clases empiezan el LUNES 25 de enero; el primer sábado es el 30 de enero.
+    // Un estudiante mensual puede empezar a pagar desde ENERO o desde FEBRERO, y esos dos
+    // meses se pueden registrar desde que abren las matrículas aunque falte más de un mes.
+    academicYears: {
+        2027: {
+            classesStart: '2027-01-25',     // lunes
+            saturdayStart: '2027-01-30',    // primer sábado
+            enrollmentOpens: '2026-11-01',
+            openingMonths: ['enero', 'febrero']
+        }
+    },
+
+    // Meses "puente" entre dos años académicos: la regla de ORDEN de pagos no los exige
+    // (nadie queda bloqueado por ellos) pero sí se pueden pagar. Esto NO cambia la cobranza:
+    // si diciembre / enero se cobran o no es decisión del fundador (lista `holidays`).
+    bridgeMonths: [
+        { year: 2026, month: 'diciembre' },
+        { year: 2027, month: 'enero' }
+    ],
+    isBridgeMonth: function(year, month) {
+        const m = String(month || '').toLowerCase();
+        return this.bridgeMonths.some(b => b.year === Number(year) && b.month === m);
+    },
+
+    // Años con VALOR MANUAL: el precio todavía no está definido (aumento de 2027 y varias
+    // promociones a la vez), así que el monto se escribe a mano y la ficha solo lo sugiere.
+    // Quitar el año de esta lista cuando sus precios oficiales estén en 💲 Precios.
+    manualAmountYears: [2027],
+    isManualAmountYear: function(year) {
+        return this.manualAmountYears.includes(Number(year));
+    },
+
+    // ¿Se puede registrar HOY un pago MENSUAL de ese mes? El mes actual y el siguiente
+    // (regla de siempre) o un mes de arranque de un año cuyas matrículas ya abrieron.
+    isMonthlyAdvanceAllowed: function(year, monthIndex, todayStr) {
+        const names = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+                       'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+        const [cy, cm] = String(todayStr).split('-').map(Number);
+        if (Number(year) * 12 + Number(monthIndex) <= cy * 12 + (cm - 1) + 1) return true;
+        const ay = this.academicYears[year];
+        return !!ay && String(todayStr) >= ay.enrollmentOpens && ay.openingMonths.includes(names[monthIndex]);
+    },
+
+    // Primer mes que se le puede cobrar a un estudiante que todavía no ha empezado
+    // (fechaInicio en el futuro): { year, monthIndex } del mes de su fecha de inicio.
+    startMonthOf: function(student, todayStr) {
+        const m = String(student?.fechaInicio || '').match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+        if (!m || String(student.fechaInicio).slice(0, 10) <= String(todayStr)) return null;
+        return { year: Number(m[1]), monthIndex: Number(m[2]) - 1 };
+    },
+
     // Payment type options
     paymentTypes: {
         monthly: { name: "Mensual", months: 1 },
@@ -96,6 +148,17 @@ const PaymentConfig = {
         annual: { name: "Anual (12 meses)", months: 12 },
         twoSemesters: { name: "2 Semestres Académicos", months: 'custom' }
     }
+};
+// `const` de script: los otros archivos lo leen por su nombre, pero `window.PaymentConfig`
+// era undefined y la regla de orden nunca saltaba las vacaciones (2 Dic 2026).
+window.PaymentConfig = PaymentConfig;
+
+// Un pago con valor manual (año sin precio oficial) cubre el mes COMPLETO aunque el monto
+// sea distinto al de la ficha, salvo que se haya marcado "Abono / Pago parcial".
+window.isAgreedFullPayment = function(p) {
+    const b = p && p.pricing && p.pricing.base;
+    return !!(b && b.manual === true && b.partial !== true &&
+        (p.baseAmount !== undefined && p.baseAmount !== null ? Number(p.baseAmount) : Number(p.amount)) > 0);
 };
 
 // ==================================================================================
@@ -219,8 +282,9 @@ getPaymentStatus(student) {
 
         console.log(`🔍 Checking payment for ${student.nombre}: Expected: $${expectedAmount}, Paid: $${paidAmount}`);
 
-        // Check if payment is partial (less than expected)
-        if (paidAmount < expectedAmount) {
+        // Check if payment is partial (less than expected). A manual-amount payment
+        // (year without official price) covers the whole month unless marked "Abono".
+        if (paidAmount < expectedAmount && !monthPayments.some(window.isAgreedFullPayment)) {
             const remaining = expectedAmount - paidAmount;
             console.log(`⚠️ Partial payment detected! Remaining: $${remaining}`);
             return {
@@ -384,7 +448,11 @@ async recordPayment(studentId, paymentData) {
             id: `PAY-${Date.now()}`,
             studentId,
             amount: Number(paymentData.amount), // Ensure amount is stored as number
-            baseAmount: Number(paymentData.baseAmount || paymentData.amount),
+            // Solo la parte de mensualidad. Un 0 explícito se respeta (venta de solo matrícula /
+            // libro): antes `0 || amount` guardaba el total y el mes quedaba como "pago parcial"
+            // de mensualidad sin haber pagado ninguna (2 Dic 2026).
+            baseAmount: (paymentData.baseAmount === undefined || paymentData.baseAmount === null || isNaN(Number(paymentData.baseAmount)))
+                ? Number(paymentData.amount) : Number(paymentData.baseAmount),
             method: paymentData.method,
             bank: paymentData.bank,
             // Cesantías: receivable until the fund wires the money
@@ -2618,6 +2686,78 @@ function renderPaymentHistoryContent(studentId, history, stats, year = 2025) {
     `;
 }
 
+// One builder for the month grid (first paint and year change): full month name plus a
+// small state line per month that paintPaymentMonthGrid fills from the student's payments,
+// so whoever registers sees which months are already paid before ticking one (2 Dic 2026).
+function buildPaymentMonthGridHTML(year) {
+    const allMonths = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+                       'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+    return allMonths.map((month, idx) => `
+        <label style="display: flex; align-items: flex-start; padding: 8px; background: white; border: 1px solid #e5e7eb; border-radius: 4px; cursor: pointer;">
+            <input type="checkbox"
+                   class="month-checkbox"
+                   data-month="${month}"
+                   data-year="${year}"
+                   data-month-index="${idx}"
+                   onchange="updateMonthSelection()"
+                   style="margin-right: 6px; margin-top: 2px;">
+            <span style="font-size: 12px; line-height: 1.3;">${month.charAt(0).toUpperCase() + month.slice(1)}
+                <small class="pm-state" style="display: block; font-size: 10px; font-weight: 600; min-height: 13px;"></small>
+            </span>
+        </label>
+    `).join('');
+}
+
+// Paints each month of the grid: already paid · vacaciones · first month of classes · ticked.
+window.paintPaymentMonthGrid = function() {
+    const sid = window.currentStudentId;
+    const now = new Date();
+    document.querySelectorAll('#monthGrid .month-checkbox').forEach(cb => {
+        const label = cb.closest('label');
+        const state = label?.querySelector('.pm-state');
+        if (!label || !state) return;
+        const y = parseInt(cb.dataset.year), mi = parseInt(cb.dataset.monthIndex), m = cb.dataset.month;
+        const isPast = y < now.getFullYear() || (y === now.getFullYear() && mi < now.getMonth());
+        let text = '', color = '#6b7280', bg = isPast ? '#f3f4f6' : 'white', border = '#e5e7eb';
+        const ay = PaymentConfig.academicYears[y];
+        if (sid && window.isMonthTuitionCovered(sid, m, y)) {
+            text = '✓ ya tiene pago'; color = '#166534'; bg = '#dcfce7'; border = '#86efac';
+        } else if (PaymentConfig.isHoliday(y, m)) {
+            text = '🏖️ vacaciones'; color = '#1d4ed8';
+        } else if (ay && Number(ay.classesStart.slice(5, 7)) - 1 === mi) {
+            text = `clases desde el ${Number(ay.classesStart.slice(8, 10))}`; color = '#92400e';
+        }
+        state.textContent = text;
+        state.style.color = color;
+        label.style.background = cb.checked ? '#dbeafe' : bg;
+        label.style.borderColor = cb.checked ? '#2563eb' : border;
+    });
+};
+
+// Yellow notice under the month grid while a new academic year is about to start (or just
+// started): start dates, which months can open the year, and that the value is typed by hand.
+function paymentYearNoticeHTML() {
+    const today = (window.getTodayInColombia && window.getTodayInColombia()) || new Date().toISOString().split('T')[0];
+    const fmt = (iso) => {
+        const [y, m, d] = iso.split('-').map(Number);
+        const dt = new Date(y, m - 1, d);
+        return dt.toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long' });
+    };
+    return Object.entries(PaymentConfig.academicYears).map(([year, ay]) => {
+        const until = new Date(ay.classesStart + 'T12:00:00');
+        until.setDate(until.getDate() + 60);
+        if (today < ay.enrollmentOpens || today > until.toISOString().split('T')[0]) return '';
+        const manual = PaymentConfig.isManualAmountYear(year)
+            ? ` El valor de ${year} <b>se escribe a mano</b> (precio y promociones por definir).` : '';
+        return `
+            <div style="margin-top: 8px; padding: 8px 10px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; font-size: 0.82rem; color: #78350f; line-height: 1.45;">
+                📅 <b>${year}:</b> las clases empiezan el <b>${fmt(ay.classesStart)}</b> (sábados: <b>${fmt(ay.saturdayStart)}</b>).
+                Para pagar ${year}, cambia el año arriba a la derecha. El primer mes puede ser
+                <b>${ay.openingMonths.join('</b> o <b>')}</b>.${manual}
+            </div>`;
+    }).join('');
+}
+
 function renderPaymentModal(student) {
     const currentMonth = new Date().toLocaleDateString('es-ES', { month: 'long' });
     const currentYear = new Date().getFullYear();
@@ -2714,24 +2854,10 @@ function renderPaymentModal(student) {
                         </div>
                         <div id="monthGridContainer" style="border: 1px solid #ddd; padding: 10px; border-radius: 5px;">
                             <div id="monthGrid" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;">
-                                ${allMonths.map((month, idx) => {
-                                    const monthDate = new Date(currentYear, idx, 1);
-                                    const isPast = monthDate < new Date(new Date().getFullYear(), new Date().getMonth(), 1);
-                                    return `
-                                        <label style="display: flex; align-items: center; padding: 8px; background: ${isPast ? '#f3f4f6' : 'white'}; border: 1px solid #e5e7eb; border-radius: 4px; cursor: pointer;">
-                                            <input type="checkbox"
-                                                   class="month-checkbox"
-                                                   data-month="${month}"
-                                                   data-year="${currentYear}"
-                                                   data-month-index="${idx}"
-                                                   onchange="updateMonthSelection()"
-                                                   style="margin-right: 6px;">
-                                            <span style="font-size: 12px; ${isPast ? 'color: #6b7280;' : ''}">${month.charAt(0).toUpperCase() + month.slice(1, 3)}</span>
-                                        </label>
-                                    `;
-                                }).join('')}
+                                ${buildPaymentMonthGridHTML(currentYear)}
                             </div>
                         </div>
+                        ${paymentYearNoticeHTML()}
                     </div>
                     
                     <!-- Payment Installments -->
@@ -2748,7 +2874,7 @@ function renderPaymentModal(student) {
                     ${(student.tipoPago !== 'POR_HORAS' && student.modalidad !== 'Privadas') ? `
                         <div class="form-group">
                             <label>Monto a pagar</label>
-                            <input type="text" id="payAmountBase" inputmode="numeric" value="" onchange="updatePaymentTotal()" oninput="formatCurrencyInput(this); updatePaymentTotal()" placeholder="$0" style="font-size: 1.1rem; font-weight: 600;">
+                            <input type="text" id="payAmountBase" inputmode="numeric" value="" onchange="updatePaymentTotal()" oninput="this.dataset.manualTyped = '1'; formatCurrencyInput(this); updatePaymentTotal()" placeholder="$0" style="font-size: 1.1rem; font-weight: 600;">
                             <small id="amountHelp" style="color: #6b7280; display: block; margin-top: 5px;">
                                 Ingrese el monto de mensualidad (déjelo vacío si solo vende artículos/libros)
                             </small>
@@ -3292,17 +3418,17 @@ window.updateMonthSelection = function() {
     // trimester/semester/annual may span further future months.
     if (paymentType === 'monthly') {
         const todayStr = (window.getTodayInColombia && window.getTodayInColombia()) || new Date().toISOString().split('T')[0];
-        const [cy, cm] = todayStr.split('-').map(Number);
-        const curAbs = cy * 12 + (cm - 1);
         let removedFuture = false;
         document.querySelectorAll('.month-checkbox:checked').forEach(cb => {
             const y = parseInt(cb.dataset.year), mi = parseInt(cb.dataset.monthIndex);
-            if (y * 12 + mi > curAbs + 1) { cb.checked = false; removedFuture = true; }
+            // mes actual + siguiente, o enero / febrero del año que arranca (matrículas abiertas)
+            if (!PaymentConfig.isMonthlyAdvanceAllowed(y, mi, todayStr)) { cb.checked = false; removedFuture = true; }
         });
         if (removedFuture) {
-            window.showNotification('🚫 En pago Mensual solo se puede adelantar el mes siguiente. Para pagos más adelantados use Trimestre, Semestre o Anual.', 'error');
+            window.showNotification('🚫 En pago Mensual solo se puede adelantar el mes siguiente (o enero / febrero del año que empieza). Para más meses use Trimestre, Semestre o Anual.', 'error');
         }
     }
+    if (typeof window.paintPaymentMonthGrid === 'function') window.paintPaymentMonthGrid();
 
     const checkedBoxes = document.querySelectorAll('.month-checkbox:checked');
     const counter = document.getElementById('monthCounter');
@@ -3530,12 +3656,14 @@ window.validateMonthlyPaymentOrder = function(studentId, student, selectedMonths
     // student may leave next month paid); anything further needs an advance
     // plan. The continuity check below still requires everything up to that
     // next month to be covered.
+    // Exception (2 Dic 2026): the opening months of an academic year whose
+    // enrolment is already open (enero / febrero 2027) can be registered now.
     for (const m of selectedMonths) {
-        if (abs(m.year, m.monthIndex) > curAbs + 1) {
+        if (!PaymentConfig.isMonthlyAdvanceAllowed(m.year, m.monthIndex, todayStr)) {
             return {
                 ok: false,
                 type: 'future-month',
-                error: `No se puede registrar un pago MENSUAL de ${m.month} ${m.year}: solo se permite adelantar el mes siguiente. Para pagos más adelantados use un plan Trimestre, Semestre o Anual.`,
+                error: `No se puede registrar un pago MENSUAL de ${m.month} ${m.year}: solo se permite adelantar el mes siguiente (o enero / febrero del año que empieza). Para más meses use un plan Trimestre, Semestre o Anual.`,
                 context: { studentId, studentName: student?.nombre, attemptedMonth: m.month, attemptedYear: m.year }
             };
         }
@@ -3586,7 +3714,10 @@ window.validateMonthlyPaymentOrder = function(studentId, student, selectedMonths
         if (selSet.has(a)) continue;
         const y = Math.floor(a / 12), mi = a % 12;
         const mName = monthNames[mi];
-        if (window.PaymentConfig?.isHoliday && window.PaymentConfig.isHoliday(y, mName)) continue;
+        if (PaymentConfig.isHoliday(y, mName)) continue;
+        // year-end bridge (diciembre → enero): never demanded, so nobody is blocked from
+        // paying enero or febrero of the new year; real months before it still are.
+        if (PaymentConfig.isBridgeMonth(y, mName)) continue;
         if (window.PaymentExceptionsManager?.isExempt(studentId, mi, y)) continue;
         if (!window.isMonthRequiredByStatus(student, mi, y)) continue;
         if (!window.isMonthTuitionCovered(studentId, mName, y)) {
@@ -4090,10 +4221,87 @@ window.showPaymentModal = function(studentId) {
         e.preventDefault();
         await processPayment(studentId);
     };
+
+    applyPaymentModalDefaults(student);
 };
+
+// Opens the grid where this student's next payment most likely is (2 Dic 2026): someone who
+// has not started yet (fechaInicio in the future, e.g. 25 ene 2027 or 1 feb 2027) gets the
+// year and the month of the start date already ticked — before, the form opened on the
+// current year and it was easy to register the wrong month.
+function applyPaymentModalDefaults(student) {
+    try {
+        if (!document.getElementById('paymentType')) return; // por horas: sin meses
+        const todayStr = (window.getTodayInColombia && window.getTodayInColombia()) || new Date().toISOString().split('T')[0];
+        const start = PaymentConfig.startMonthOf(student, todayStr);
+        const yearSel = document.getElementById('monthYearSelector');
+        if (start && yearSel && Array.from(yearSel.options).some(o => Number(o.value) === start.year)) {
+            if (Number(yearSel.value) !== start.year) {
+                yearSel.value = String(start.year);
+                changeMonthYearDisplay();
+            }
+            const names = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+                           'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+            const cb = document.querySelector(`.month-checkbox[data-month="${names[start.monthIndex]}"][data-year="${start.year}"]`);
+            if (cb && !window.isMonthTuitionCovered(student.id, names[start.monthIndex], start.year) &&
+                PaymentConfig.isMonthlyAdvanceAllowed(start.year, start.monthIndex, todayStr)) {
+                cb.checked = true;
+            }
+            updateMonthSelection();
+        } else {
+            window.paintPaymentMonthGrid();
+        }
+    } catch (e) {
+        console.warn('Pago: no se pudieron aplicar los valores iniciales', e);
+    }
+}
 
 window.closePaymentModal = function() {
     document.getElementById('paymentModal')?.remove();
+};
+
+// Last step before a payment is written: a plain-language summary that the person reads and
+// accepts (2 Dic 2026, fundador: "Felipe se equivoca fácilmente cuando ingresa la
+// información"). Resolves true = register, false = go back and fix.
+// `window.CRM_SKIP_PAYMENT_CONFIRM = true` skips it (automated tests only).
+window.confirmPaymentSummary = function(info) {
+    if (window.CRM_SKIP_PAYMENT_CONFIRM === true) return Promise.resolve(true);
+    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const cop = (n) => '$' + (Number(n) || 0).toLocaleString('es-CO');
+    return new Promise(resolve => {
+        document.getElementById('paymentConfirmOverlay')?.remove();
+        const row = (label, value, strong) => `
+            <div style="display: flex; justify-content: space-between; gap: 1rem; padding: 7px 0; border-bottom: 1px solid #f3f4f6;">
+                <span style="color: #6b7280;">${label}</span>
+                <span style="text-align: right; ${strong ? 'font-weight: 700; font-size: 1.15rem; color: #111827;' : 'font-weight: 600; color: #111827;'}">${value}</span>
+            </div>`;
+        const overlay = document.createElement('div');
+        overlay.id = 'paymentConfirmOverlay';
+        overlay.style.cssText = 'position: fixed; inset: 0; background: rgba(17,24,39,0.65); display: flex; align-items: center; justify-content: center; z-index: 10060;';
+        overlay.innerHTML = `
+            <div role="dialog" aria-modal="true" style="background: white; border-radius: 10px; padding: 1.5rem; max-width: 520px; width: 92%; max-height: 90vh; overflow-y: auto; box-shadow: 0 20px 50px rgba(0,0,0,0.35);">
+                <h3 style="margin: 0 0 0.25rem 0;">Revisa antes de registrar</h3>
+                <p style="margin: 0 0 0.75rem 0; color: #6b7280; font-size: 0.9rem;">Lee los datos. Si algo está mal, vuelve y corrígelo: un pago registrado solo lo puede cambiar administración.</p>
+                ${row('Estudiante', esc(info.studentName))}
+                ${row('Qué paga', esc(info.what))}
+                ${(info.items || []).map(i => row(esc(i.label), cop(i.amount))).join('')}
+                ${row('Total', cop(info.total), true)}
+                ${row('Cómo paga', esc(info.how))}
+                ${(info.warnings || []).length ? `
+                <div style="margin-top: 0.75rem; padding: 0.6rem 0.75rem; background: #fef3c7; border: 1px solid #f59e0b; border-radius: 6px; color: #78350f; font-size: 0.88rem; line-height: 1.45;">
+                    ${info.warnings.map(w => `<div>⚠️ ${esc(w)}</div>`).join('')}
+                </div>` : ''}
+                <div style="display: flex; gap: 0.75rem; justify-content: flex-end; margin-top: 1.25rem; flex-wrap: wrap;">
+                    <button type="button" id="paymentConfirmBack" class="btn btn-secondary">← Corregir</button>
+                    <button type="button" id="paymentConfirmOk" class="btn btn-primary" style="background: #16a34a; border-color: #16a34a;">✅ Sí, registrar el pago</button>
+                </div>
+            </div>`;
+        document.body.appendChild(overlay);
+        const done = (ok) => { overlay.remove(); resolve(ok); };
+        overlay.querySelector('#paymentConfirmBack').onclick = () => done(false);
+        overlay.querySelector('#paymentConfirmOk').onclick = () => done(true);
+        overlay.querySelector('#paymentConfirmBack').focus();
+    });
 };
 
 window.toggleBankOptions = function() {
@@ -4150,29 +4358,10 @@ window.changeMonthYearDisplay = function() {
     const monthGrid = document.getElementById('monthGrid');
     if (!monthGrid) return;
 
-    const allMonths = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
-                       'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
-    const currentYear = new Date().getFullYear();
-    const currentMonth = new Date().getMonth();
+    // Rebuild month grid for selected year (same builder as the first paint)
+    monthGrid.innerHTML = buildPaymentMonthGridHTML(selectedYear);
 
-    // Rebuild month grid for selected year
-    monthGrid.innerHTML = allMonths.map((month, idx) => {
-        const isPast = selectedYear < currentYear || (selectedYear === currentYear && idx < currentMonth);
-        return `
-            <label style="display: flex; align-items: center; padding: 8px; background: ${isPast ? '#f3f4f6' : 'white'}; border: 1px solid #e5e7eb; border-radius: 4px; cursor: pointer;">
-                <input type="checkbox"
-                       class="month-checkbox"
-                       data-month="${month}"
-                       data-year="${selectedYear}"
-                       data-month-index="${idx}"
-                       onchange="updateMonthSelection()"
-                       style="margin-right: 6px;">
-                <span style="font-size: 12px; ${isPast ? 'color: #6b7280;' : ''}">${month.charAt(0).toUpperCase() + month.slice(1, 3)}</span>
-            </label>
-        `;
-    }).join('');
-
-    // Reset month counter
+    // Reset month counter (also repaints the state of each month)
     updateMonthSelection();
 };
 
@@ -5148,6 +5337,57 @@ async function processPayment(studentId) {
             paymentData.notes = `${paymentData.hoursCount} horas x $${paymentData.hourlyRate.toLocaleString('es-CO')} ${paymentData.notes ? '| ' + paymentData.notes : ''}`;
         }
         
+        // Last step: the person reads a plain summary and accepts it (nothing is written before).
+        {
+            const cop = (n) => '$' + (Number(n) || 0).toLocaleString('es-CO');
+            const cap = (s) => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1);
+            const monthsTxt = selectedMonths.map(m => `${m.month} ${m.year}`).join(', ');
+            let what;
+            if (isHourlyPayment) what = `${paymentData.hoursCount} hora(s) de clase`;
+            else if (baseAmount <= 0) what = 'Solo artículos (sin mensualidad)';
+            else if (paymentType === 'academicSemester' || paymentType === 'twoSemesters') what = `${paymentPeriod || 'Semestre'} (${monthsTxt})`;
+            else if (selectedMonths.length === 1) what = `Mensualidad de ${selectedMonths[0].month} ${selectedMonths[0].year}`;
+            else what = `${selectedMonths.length} meses: ${monthsTxt}`;
+            if (installmentOption > 1) what += ` · cuota ${currentInstallment} de ${installmentOption}`;
+
+            let how = paymentMethod;
+            if (paymentMethod === 'Transferencia') how = `Transferencia · ${paymentData.bank}`;
+            else if (paymentMethod === 'Efectivo') how = 'Efectivo en la escuela';
+            else if (paymentMethod === 'Mixto') how = `Mixto: efectivo ${cop(mixedCashAmount)} + transferencia ${cop(mixedTransferAmount)} (${mixedBank})`;
+            else if (paymentMethod === 'Cesantías') how = `Cesantías · ${paymentData.cesantiasFondo} (queda en trámite)`;
+
+            const warnings = [];
+            if (baseAmount > 0 && !isHourlyPayment) {
+                selectedMonths.filter(m => window.isMonthTuitionCovered(studentId, m.month, m.year)).forEach(m =>
+                    warnings.push(`${cap(m.month)} ${m.year} ya tiene un pago registrado. Si es el resto de un abono está bien; si no, vuelve y revisa el mes.`));
+                if (paymentType === 'monthly') {
+                    selectedMonths.forEach(m => {
+                        const ay = PaymentConfig.academicYears[m.year];
+                        if (ay && Number(ay.classesStart.slice(5, 7)) - 1 === m.monthIndex) {
+                            warnings.push(`${cap(m.month)} ${m.year}: las clases empiezan el ${Number(ay.classesStart.slice(8, 10))}. Si este estudiante empieza a pagar desde el mes siguiente, vuelve y cambia el mes.`);
+                        } else if (PaymentConfig.isBridgeMonth(m.year, m.month)) {
+                            warnings.push(`${cap(m.month)} ${m.year} es fin de año: confirma que el pago sí es de ${m.month} y no de un mes de ${m.year + 1}.`);
+                        }
+                    });
+                }
+            }
+            const pb = pricingMeta?.base;
+            if (pb?.partial) warnings.push('Queda como ABONO: el mes no queda pago completo y el estudiante sigue con saldo pendiente.');
+            if (pb?.manual && pb.listTotal > 0 && (baseAmount < pb.listTotal * 0.5 || baseAmount > pb.listTotal * 1.5)) {
+                warnings.push(`El valor (${cop(baseAmount)}) es muy distinto al de la ficha (${cop(pb.listTotal)}). Revisa que no falte ni sobre un cero.`);
+            }
+
+            const confirmed = await window.confirmPaymentSummary({
+                studentName: student?.nombre || '',
+                what,
+                items: lineItems.length > 1 ? lineItems.map(i => ({ label: i.concept, amount: i.amount })) : [],
+                total: totalAmount,
+                how,
+                warnings
+            });
+            if (!confirmed) return;
+        }
+
         // Record payment(s)
         let result;
         // student already declared at line 3581, no need to redeclare
@@ -5173,7 +5413,9 @@ async function processPayment(studentId) {
                     matriculaAmount: 0,
                     certificadoAmount: 0,
                     otroConcepto: '',
-                    otroAmount: 0
+                    otroAmount: 0,
+                    // the pricing metadata rides on the transfer portion; keep it here when there is none
+                    pricing: paymentData.mixedTransferAmount > 0 ? null : paymentData.pricing
                 };
                 const cashPayment = await window.PaymentManager.recordPayment(studentId, cashPaymentData);
                 payments.push(cashPayment);

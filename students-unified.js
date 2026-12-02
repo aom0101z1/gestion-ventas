@@ -1691,7 +1691,8 @@
             let kind;
             if (monthRecs.length) {
                 if (tuition <= 0) kind = 'items';
-                else if (expected > 0 && tuition < expected && s.tipoPago !== 'POR_HORAS') kind = 'partial';
+                else if (expected > 0 && tuition < expected && s.tipoPago !== 'POR_HORAS'
+                    && !monthRecs.some(p => typeof window.isAgreedFullPayment === 'function' && window.isAgreedFullPayment(p))) kind = 'partial';
                 else kind = 'paid';
             } else if (exempt) kind = 'exempt';
             else if (holiday(year, mes)) kind = 'holiday';
@@ -1895,14 +1896,17 @@
         }
     }
 
+    // id = ficha a editar; null = ➕ Nuevo estudiante (2 Dic 2026: matricular y cobrar en la
+    // misma pantalla — antes había que crear la ficha en Estudiantes y buscarla otra vez aquí).
     async function openEdit(id) {
         if (!canWrite()) return;
-        const st = window.StudentManager.students.get(id);
-        if (!st || typeof window.renderStudentForm !== 'function' || typeof window.saveStudentForm !== 'function') return;
+        const st = id ? window.StudentManager.students.get(id) : null;
+        if ((id && !st) || typeof window.renderStudentForm !== 'function' || typeof window.saveStudentForm !== 'function') return;
         $('studentFormModal')?.remove();
         if (window.GroupsManager2) {
             try { await window.GroupsManager2.init(true); } catch (e) { console.warn('Grupos 2.0:', e); }
         }
+        if (typeof window.trialsPreload === 'function') { try { window.trialsPreload(); } catch (_) {} }
         // showStudentForm needs #studentsContainer, so mount the same form in <body>
         document.body.insertAdjacentHTML('beforeend', window.renderStudentForm(st));
         const modal = $('studentFormModal');
@@ -1914,16 +1918,23 @@
             const btn = $('stuSubmitBtn');
             if (btn && btn.disabled) return;
             if (btn) { btn.disabled = true; btn.textContent = '⏳ Guardando...'; }
+            let saved = null;
             try {
-                await window.saveStudentForm(id);
+                saved = await window.saveStudentForm(id);
             } catch (err) {
-                console.error('Editar datos:', err);
+                if (!err || !err.isValidation) console.error('Guardar ficha:', err);
             }
-            // saveStudentForm swallows its own errors and leaves the modal open (PLAN R10)
+            // on a problem saveStudentForm leaves the form open (missing data, no permission…)
             if ($('studentFormModal')) {
-                if (btn) { btn.disabled = false; btn.textContent = 'Actualizar Estudiante'; }
+                if (btn) { btn.disabled = false; btn.textContent = id ? 'Actualizar Estudiante' : 'Guardar Estudiante'; }
             } else {
-                refresh(id);
+                const sid = (saved && saved.student && saved.student.id) || id;
+                if (sid) lsSet(LS_LAST, sid);
+                await refresh(sid);
+                // new enrolment → next step: Registrar el pago, in this same screen
+                if (saved && saved.enrolled && typeof window.showEnrollNextStep === 'function') {
+                    window.showEnrollNextStep(saved.student, { pay: (x) => openPayment(x) });
+                }
             }
         };
     }
@@ -2030,7 +2041,8 @@
                 case 'pay': await openPayment(id); break;
                 case 'receipt': openReceiptModal(id); break;
                 case 'rcView': await viewReceipt(el.dataset.pid); break;
-                case 'edit': await openEdit(id); break;
+                case 'edit': if (id) await openEdit(id); break;
+                case 'new': await openEdit(null); break;
                 case 'toggle': await toggleStudent(id); break;
                 case 'notes': if (canWrite()) window.openStudentNotes?.(id); break;
                 case 'paz': await window.generatePazYSalvo?.(id); break;
@@ -2262,6 +2274,7 @@
                 </div>
                 <div class="su-grid">
                     <aside class="su-left">
+                        ${canWrite() ? `<button type="button" class="su-btn" data-su="new" style="background:#4f46e5;width:100%;margin-bottom:0.6rem;padding:0.6rem;font-size:0.95rem;">➕ Nuevo estudiante (matricular)</button>` : ''}
                         <input id="suSearch" class="su-input" type="search" autocomplete="off"
                                placeholder="🔍 Nombre, código, teléfono, grupo, documento…">
                         <div style="display:flex;gap:0.5rem;align-items:center;margin-top:0.5rem;">

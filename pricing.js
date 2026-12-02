@@ -169,12 +169,46 @@ class PricingManagerClass {
         return valor * monthCount;
     }
 
+    // Year whose price is typed by hand (PaymentConfig.manualAmountYears, e.g. 2027 while the
+    // increase and the promotions are not decided) when EVERY ticked month belongs to one;
+    // null otherwise. Founder, 2 Dic 2026: "por el momento permite que se ingrese el valor
+    // manualmente".
+    manualYearSelected() {
+        const cfg = window.PaymentConfig;
+        if (!cfg || typeof cfg.isManualAmountYear !== 'function') return null;
+        const years = Array.from(document.querySelectorAll('.month-checkbox:checked')).map(cb => Number(cb.dataset.year));
+        if (years.length === 0) return null;
+        return years.every(y => cfg.isManualAmountYear(y)) ? Math.min(...years) : null;
+    }
+
     // Auto-fill base amount from student.valor × months (called from updateMonthSelection)
     autoFillBase(student, monthCount) {
         const input = document.getElementById('payAmountBase');
         const hint = document.getElementById('basePriceHint');
         const select = document.getElementById('basePromoSelect');
         if (!input) return;
+
+        // Manual-amount year: the field is open; the ficha only suggests the value.
+        const manualYear = this.manualYearSelected();
+        if (manualYear) {
+            const suggested = this.expectedBase(student, monthCount);
+            input.readOnly = false;
+            input.style.background = '#fffbeb';
+            if (input.dataset.manualTyped !== '1') {
+                input.value = suggested ? '$' + suggested.toLocaleString('es-CO') : '';
+            }
+            if (select) { select.value = ''; select.style.display = 'none'; }
+            if (hint) {
+                hint.style.color = '#92400e';
+                hint.innerHTML = `✍️ <strong>${manualYear}: escribe el valor acordado.</strong> El precio de ${manualYear} aún no está definido, por eso este campo queda abierto.` +
+                    (suggested ? ` Según la ficha serían $${suggested.toLocaleString('es-CO')}.` : '');
+            }
+            if (typeof window.updatePaymentTotal === 'function') window.updatePaymentTotal();
+            return;
+        }
+        if (select) select.style.display = '';
+        if (hint) hint.style.color = '#166534';
+        delete input.dataset.manualTyped;
 
         const expected = this.expectedBase(student, monthCount);
         if (expected === null) {
@@ -271,7 +305,31 @@ class PricingManagerClass {
         const basePromo = basePromoSelect?.value ? this.promotions.get(basePromoSelect.value) : null;
         const partialCheck = document.getElementById('partialPaymentCheck');
 
-        if (expected !== null) {
+        // Manual-amount year (price not defined yet): whatever was typed is the agreed value
+        // and covers the month in full, unless "Abono / Pago parcial" is ticked. Stored as
+        // unvalidated + manual so it can be reviewed later (window.isAgreedFullPayment).
+        const manualYear = this.manualYearSelected();
+        if (manualYear && baseAmount > 0) {
+            meta.validated = false;
+            meta.base = {
+                listTotal: expected,
+                valorMensual: window.getStudentMonthlyTotal ? window.getStudentMonthlyTotal(student) : Number(student?.valor) || 0,
+                valorCurso1: Number(student?.valor) || 0,
+                valorCurso2: Number(student?.valor2) || 0,
+                paymentTypeAtValidation: this.currentPaymentType(),
+                months: monthCount,
+                charged: baseAmount,
+                required: null,
+                promoId: null,
+                promoName: null,
+                partial: !!partialCheck?.checked,
+                manual: true,
+                manualYear: manualYear
+            };
+        } else if (manualYear && !matriculaChecked && !certificadoChecked && !otroChecked &&
+                   !document.getElementById('includeLibro')?.checked) {
+            return { ok: false, error: `Escribe el valor que pagó (${manualYear} no tiene precio fijo todavía).` };
+        } else if (expected !== null) {
             const required = this.promoPrice(expected, basePromo);
             meta.base = {
                 listTotal: expected,

@@ -158,6 +158,9 @@
 
         // tuition paid per student per month (baseAmount when present, like the CRM)
         const paid = {};
+        // months covered IN FULL by a manual-amount payment (year without an official price:
+        // the typed value is the agreed one, whatever the ficha says) — 2 Dic 2026
+        const agreed = {};
         toArray(o.payments).forEach(p => {
             if (!p || !p.studentId || p.status === 'cancelled') return;
             const m0 = MONTHS.indexOf(String(p.month || '').toLowerCase());
@@ -166,6 +169,11 @@
             const base = p.baseAmount !== undefined && p.baseAmount !== null ? num(p.baseAmount) : num(p.amount);
             if (!paid[p.studentId]) paid[p.studentId] = {};
             paid[p.studentId][key] = (paid[p.studentId][key] || 0) + base;
+            const pb = p.pricing && p.pricing.base;
+            if (pb && pb.manual === true && pb.partial !== true && base > 0) {
+                if (!agreed[p.studentId]) agreed[p.studentId] = {};
+                agreed[p.studentId][key] = true;
+            }
         });
 
         const rows = [], notes = [], ok = [];
@@ -198,12 +206,14 @@
             const diff = todayN - dueN;
             const paidNow = (paid[s.id] && paid[s.id][`${ty}-${mi}`]) || 0;
             const exNow = !!isExempt(s.id, mi, ty);
-            const covered = exNow || paidNow >= expected;
+            const agreedNow = !!(agreed[s.id] && agreed[s.id][`${ty}-${mi}`]);
+            const covered = exNow || paidNow >= expected || agreedNow;
             // previous month (the CRM status never looks back; the earthquake cases live here)
             const prevDueN = dayNum(prevY, prevMi, Math.min(day, prevLast));
             const prevDueIso = isoOf(prevY, prevMi, Math.min(day, prevLast));
             const prevPaid = (paid[s.id] && paid[s.id][`${prevY}-${prevMi}`]) || 0;
             const prevEx = !!isExempt(s.id, prevMi, prevY) || isHoliday(prevY, prevMi)
+                || !!(agreed[s.id] && agreed[s.id][`${prevY}-${prevMi}`])
                 || (isMonthRequired ? isMonthRequired(s, prevMi, prevY) === false : false);
             const prevOwed = !prevEx && prevPaid < expected && (started === null || started <= prevDueN)
                 ? { month: MONTHS[prevMi], remaining: expected - prevPaid, partial: prevPaid > 0 } : null;

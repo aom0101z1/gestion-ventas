@@ -509,6 +509,39 @@ function getGrupos2Options(selectedGrupo) {
     return '';
 }
 
+// Botones rápidos de fecha de inicio (2 Dic 2026): mientras un año académico está por empezar,
+// ofrecen el primer día de clases (lunes y sábado) y el primer lunes / sábado del mes siguiente,
+// para no escribir la fecha a mano. Datos: PaymentConfig.academicYears (payments.js).
+function studentStartDateButtonsHTML() {
+    const cfg = window.PaymentConfig;
+    const pad = (n) => String(n).padStart(2, '0');
+    const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const today = iso(new Date());
+    const label = (isoDate) => new Date(isoDate + 'T12:00:00').toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' });
+    const btn = (text, isoDate, color) => `<button type="button" onclick="document.getElementById('stuFechaInicio').value='${isoDate}'"
+        style="padding: 0.4rem 0.7rem; border: 1px solid ${color}; background: white; color: ${color}; border-radius: 999px; cursor: pointer; font-size: 0.82rem; font-weight: 600;">${text} · ${label(isoDate)}</button>`;
+    const firstOnOrAfter = (isoDate, weekday) => {
+        const d = new Date(isoDate + 'T12:00:00');
+        while (d.getDay() !== weekday) d.setDate(d.getDate() + 1);
+        return iso(d);
+    };
+    const out = [];
+    Object.entries((cfg && cfg.academicYears) || {}).forEach(([year, ay]) => {
+        const until = new Date(ay.classesStart + 'T12:00:00');
+        until.setDate(until.getDate() + 60);
+        if (today < ay.enrollmentOpens || today > iso(until)) return;
+        const [y, m] = ay.classesStart.split('-').map(Number);
+        const nextFirst = m === 12 ? `${y + 1}-01-01` : `${y}-${pad(m + 1)}-01`;
+        const nextName = new Date(nextFirst + 'T12:00:00').toLocaleDateString('es-CO', { month: 'long' });
+        out.push(btn(`${year} entre semana`, ay.classesStart, '#4f46e5'));
+        out.push(btn(`${year} sábados`, ay.saturdayStart, '#4f46e5'));
+        out.push(btn(`Desde ${nextName}`, firstOnOrAfter(nextFirst, 1), '#0f766e'));
+        out.push(btn(`Desde ${nextName} (sábados)`, firstOnOrAfter(nextFirst, 6), '#0f766e'));
+    });
+    out.push(btn('Hoy', today, '#6b7280'));
+    return out.join('');
+}
+
 function renderStudentForm(student = null) {
     const isEdit = !!student;
     // Price fields are Director-only on a registered student — but a 🧪 Prueba
@@ -580,6 +613,10 @@ function renderStudentForm(student = null) {
                     </div>`;
                     })()}
 
+                    <div class="stu-step" style="grid-column: 1 / -1; margin-top: 0.5rem; padding: 0.45rem 0.75rem; background: #eef2ff; border-left: 4px solid #4f46e5; border-radius: 4px; color: #312e81;">
+                        <strong>1 · Datos del estudiante</strong>
+                    </div>
+
                     <div class="form-group">
                         <label>Nombre Completo*</label>
                         <input type="text" id="stuNombre" value="${student?.nombre || ''}" required>
@@ -603,11 +640,11 @@ function renderStudentForm(student = null) {
                     
                     <div class="form-group">
                         <label>Edad</label>
-                        <input type="number" id="stuEdad" value="${student?.edad || ''}" min="5" max="100">
+                        <input type="number" id="stuEdad" value="${student?.edad || ''}" min="3" max="100">
                     </div>
                     
                     <div class="form-group">
-                        <label>Teléfono*</label>
+                        <label>Teléfono (celular, 10 números)*</label>
                         <input type="tel" id="stuTelefono" value="${student?.telefono || ''}" required>
                     </div>
                     
@@ -616,16 +653,15 @@ function renderStudentForm(student = null) {
                         <input type="email" id="stuCorreo" value="${student?.correo || ''}">
                     </div>
                     
+                    <div class="stu-step" style="grid-column: 1 / -1; margin-top: 0.5rem; padding: 0.45rem 0.75rem; background: #eef2ff; border-left: 4px solid #4f46e5; border-radius: 4px; color: #312e81;">
+                        <strong>2 · Acudiente</strong> <span style="font-weight: 400; font-size: 0.85rem; color: #4338ca;">— obligatorio si es menor de edad</span>
+                    </div>
+
                     <div class="form-group">
-                        <label>Acudiente</label>
+                        <label>Nombre del acudiente</label>
                         <input type="text" id="stuAcudiente" value="${student?.acudiente || ''}">
                     </div>
 
-                    <div class="form-group" style="grid-column: span 2;">
-                        <label>🏫 Colegio <small style="color:#6b7280;">(opcional — adultos sin colegio lo dejan vacío)</small></label>
-                        ${window.ColegioPicker ? window.ColegioPicker.html('stu', student?.colegio || null) : ''}
-                    </div>
-                    
                     <div class="form-group">
                         <label>Tipo Doc. Acudiente</label>
                         <select id="stuTipoDocAcudiente">
@@ -643,16 +679,13 @@ function renderStudentForm(student = null) {
                         <input type="text" id="stuDocAcudiente" value="${student?.docAcudiente || ''}">
                     </div>
                     
-                    <div class="form-group">
-                        <label>Fecha Inicio*</label>
-                        <input type="date" id="stuFechaInicio" value="${student?.fechaInicio || ''}" required>
+                    <div class="form-group" style="grid-column: span 2;">
+                        <label>🏫 Colegio <small style="color:#6b7280;">(opcional — adultos sin colegio lo dejan vacío)</small></label>
+                        ${window.ColegioPicker ? window.ColegioPicker.html('stu', student?.colegio || null) : ''}
                     </div>
                     
-                    <div class="form-group" style="grid-column: 1 / -1;">
-                        <label>Grupo — toca la tarjeta (franja · nivel · profesor · cupo)</label>
-                        ${typeof trialsBoardHTML === 'function'
-                            ? trialsBoardHTML('stuGrupo', student?.grupo || '', { allGroups: true, clearLabel: 'Sin asignar' })
-                            : `<select id="stuGrupo"><option value="">Sin asignar</option>${getGrupos2Options(student?.grupo)}</select>`}
+                    <div class="stu-step" style="grid-column: 1 / -1; margin-top: 0.5rem; padding: 0.45rem 0.75rem; background: #eef2ff; border-left: 4px solid #4f46e5; border-radius: 4px; color: #312e81;">
+                        <strong>3 · Curso y grupo</strong>
                     </div>
 
                     <div class="form-group">
@@ -693,9 +726,29 @@ function renderStudentForm(student = null) {
                         </select>
                     </div>
 
+                    <div class="form-group" style="grid-column: 1 / -1;">
+                        <label>Fecha de inicio de clases*</label>
+                        <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center;">
+                            <input type="date" id="stuFechaInicio" value="${student?.fechaInicio || ''}" required style="max-width: 190px;">
+                            ${studentStartDateButtonsHTML()}
+                        </div>
+                        <small style="color: #6b7280; display: block; margin-top: 0.25rem;">Es el día de su PRIMERA clase. De esta fecha sale el primer mes que debe pagar.</small>
+                    </div>
+
+                    <div class="form-group" style="grid-column: 1 / -1;">
+                        <label>Grupo — toca la tarjeta (franja · nivel · profesor · cupo)</label>
+                        ${typeof trialsBoardHTML === 'function'
+                            ? trialsBoardHTML('stuGrupo', student?.grupo || '', { allGroups: true, clearLabel: 'Sin asignar' })
+                            : `<select id="stuGrupo"><option value="">Sin asignar</option>${getGrupos2Options(student?.grupo)}</select>`}
+                    </div>
+
+                    <div class="stu-step" style="grid-column: 1 / -1; margin-top: 0.5rem; padding: 0.45rem 0.75rem; background: #eef2ff; border-left: 4px solid #4f46e5; border-radius: 4px; color: #312e81;">
+                        <strong>4 · Pago</strong> <span style="font-weight: 400; font-size: 0.85rem; color: #4338ca;">— cuánto paga al mes y qué día</span>
+                    </div>
+
                     <div class="form-group">
                         <label>Tipo Pago</label>
-                        <select id="stuTipoPago" onchange="handleTipoPagoChange()">
+                        <select id="stuTipoPago" onchange="handleTipoPagoChange()" ${priceLocked ? 'disabled style="background:#f3f4f6;"' : ''}>
                             <option value="MENSUAL" ${student?.tipoPago === 'MENSUAL' ? 'selected' : ''}>Mensual</option>
                             <option value="SEMESTRAL" ${student?.tipoPago === 'SEMESTRAL' ? 'selected' : ''}>Semestral</option>
                             <option value="POR_HORAS" ${student?.tipoPago === 'POR_HORAS' ? 'selected' : ''}>Por horas</option>
@@ -708,7 +761,7 @@ function renderStudentForm(student = null) {
                             <option value="">— Elegir tipo de curso (pone el precio oficial) —</option>
                             ${getCursoTipoOptions(student?.cursoTipo)}
                         </select>
-                        <label style="margin-top: 0.5rem;">Valor Mensualidad ($)</label>
+                        <label style="margin-top: 0.5rem;">Valor de la mensualidad ($) <small style="color:#6b7280; font-weight: 400;">— el valor ACORDADO con el estudiante</small></label>
                         <input type="number" id="stuValor" value="${student?.valor || ''}" min="0" placeholder="Valor mensual" ${priceLocked ? 'readonly style="background:#f3f4f6;"' : ''}>
                         ${priceLocked ? '<small style="color:#92400e;">Solo el Director puede cambiar el valor de un estudiante ya registrado.</small>' : ''}
                         ${isEdit && !priceLocked && !window.isStudentMoneyAdmin() ? '<small style="color:#065f46;">🧪 Registro de prueba: puedes fijar el tipo de curso y el valor una sola vez. Después solo el Director podrá cambiarlos.</small>' : ''}
@@ -717,6 +770,12 @@ function renderStudentForm(student = null) {
                     <div class="form-group" id="valorHoraGroup" style="display: ${student?.tipoPago === 'POR_HORAS' ? 'block' : 'none'};">
                         <label>Valor / Hora ($)</label>
                         <input type="number" id="stuValorHora" value="${student?.valorHora || ''}" min="0" placeholder="Valor por hora" step="0.01" ${priceLocked ? 'readonly style="background:#f3f4f6;"' : ''}>
+                    </div>
+
+                    <div class="form-group">
+                        <label>Día de pago (del 1 al 31)</label>
+                        <input type="number" id="stuDiaPago" value="${student?.diaPago || '1'}" min="1" max="31" ${priceLocked ? 'readonly style="background:#f3f4f6;"' : ''}>
+                        <small style="color: #6b7280; display: block; margin-top: 0.25rem;">Día del mes en que debe pagar la mensualidad; de aquí salen los recordatorios de cobro.${priceLocked ? ' Solo el Director lo puede cambiar.' : ''}</small>
                     </div>
 
                     <div class="form-group" id="segundoCursoGroup" style="display: ${!student || student?.tipoPago !== 'POR_HORAS' ? 'block' : 'none'}; border: 1px dashed #a78bfa; border-radius: 8px; padding: 0.75rem; background: #f5f3ff;">
@@ -740,20 +799,14 @@ function renderStudentForm(student = null) {
                     </div>
 
                     ${!isEdit ? `
-                    <div class="form-group">
-                        <label>Matrícula ($)</label>
-                        <input type="number" id="stuMatricula" value="" min="0" placeholder="Valor de matrícula">
-                        <small style="color: #6b7280; font-size: 0.85rem; margin-top: 0.25rem; display: block;">
-                            Solo para estudiantes nuevos. Se registrará como pago único.
-                        </small>
+                    <div class="form-group" style="grid-column: 1 / -1; background: #f0fdf4; border: 1px solid #86efac; border-radius: 8px; padding: 0.6rem 0.8rem; color: #166534; font-size: 0.9rem;">
+                        💵 <b>La matrícula y el primer pago NO se escriben aquí.</b> Al guardar, el sistema te ofrece el paso siguiente:
+                        <b>Registrar el pago</b>, donde eliges el mes, el valor y cómo pagó.
                     </div>
                     ` : ''}
 
-                    <div class="form-group">
-                        <label>Día de Pago</label>
-                        <input type="number" id="stuDiaPago" value="${student?.diaPago || '1'}" min="1" max="31">
-                    </div>
-                    
+                    <div id="stuFormProblems" style="display: none; grid-column: 1 / -1; background: #fef2f2; border: 1px solid #f87171; border-radius: 8px; padding: 0.75rem 1rem; color: #991b1b; font-size: 0.92rem; line-height: 1.5;"></div>
+
                     <div style="grid-column: 1/-1; display: flex; gap: 1rem; justify-content: flex-end;">
                         <button type="button" onclick="closeStudentFormModal()" class="btn btn-secondary">
                             Cancelar
@@ -1131,7 +1184,9 @@ window.showStudentForm = async function(studentId = null) {
         submitBtn.disabled = true;
         submitBtn.textContent = '⏳ Guardando...';
         try {
-            await saveStudentForm(studentId);
+            const saved = await saveStudentForm(studentId);
+            // a new enrolment → offer the next step: Registrar el pago
+            if (saved && saved.enrolled) window.showEnrollNextStep(saved.student);
         } catch (err) {
             submitBtn.disabled = false;
             submitBtn.textContent = studentId ? 'Actualizar Estudiante' : 'Guardar Estudiante';
@@ -1877,6 +1932,27 @@ async function saveStudentForm(studentId) {
         // 🏫 null clears it (optional field); skipped if the picker script didn't load
         if (window.ColegioPicker) studentData.colegio = window.ColegioPicker.read('stu');
 
+        // Money fields are frozen for staff on a registered student (database rules compare
+        // with ===): carry the stored values through untouched, whatever their type, so an
+        // edit of the phone or the group is never rejected because of them (2 Dic 2026).
+        const moneyLocked = !!studentId && !window.isStudentMoneyAdmin() && !window.isTrialRecord(existingStudent);
+        if (moneyLocked) {
+            for (const k of ['valor', 'valorHora', 'diaPago', 'tipoPago']) {
+                if (existingStudent[k] === undefined) delete studentData[k];
+                else studentData[k] = existingStudent[k];
+            }
+        }
+
+        // ✋ Check the form before writing anything; the list is shown inside the form.
+        const problems = window.studentFormProblems(studentData, existingStudent, moneyLocked);
+        window.showStudentFormProblems(problems);
+        if (problems.length > 0) {
+            const stop = new Error('student-form-validation');
+            stop.isValidation = true;
+            throw stop;
+        }
+        const wasTrial = !!existingStudent && existingStudent.modalidad === 'Prueba';
+
         let savedStudent;
         if (studentId) {
             await window.StudentManager.updateStudent(studentId, studentData);
@@ -1884,22 +1960,9 @@ async function saveStudentForm(studentId) {
             // 🔄 mirror name/group/age/guardian/email on the TutorBox profile
             window.syncStudentToTutorBox(studentId, savedStudent);
         } else {
+            // The matrícula is never registered here: the next step (Registrar el pago) does
+            // it with the right payment method (window.showEnrollNextStep).
             savedStudent = await window.StudentManager.saveStudent(studentData);
-
-            // Check if there's a matrícula value entered - just notify user to register it via Payments
-            // NOTE: We no longer auto-create matrícula payments here because:
-            // 1. It was hardcoding payment method as 'Efectivo'
-            // 2. Users should use the Payments module to select correct method (Transferencia/Nequi/etc)
-            const matriculaInput = document.getElementById('stuMatricula');
-            const matriculaValue = matriculaInput ? parseInt(matriculaInput.value) || 0 : 0;
-
-            if (matriculaValue > 0) {
-                console.log('ℹ️ Matrícula value entered:', matriculaValue, '- User should register via Payments module');
-                window.showNotification(
-                    `📝 Estudiante guardado. Recuerda registrar la matrícula ($${matriculaValue.toLocaleString()}) en el módulo de Pagos con el método de pago correcto.`,
-                    'info'
-                );
-            }
         }
 
         // Update Grupos 2.0 studentIds if group changed. A student can be in
@@ -1982,11 +2045,146 @@ async function saveStudentForm(studentId) {
         window.showNotification('✅ Estudiante guardado', 'success');
         closeStudentFormModal();
         loadStudentsTab();
+        // New enrolment (a new student, or a 🧪 Prueba record that now has a real modalidad):
+        // the caller offers the next step, Registrar el pago.
+        const enrolled = savedStudent.modalidad !== 'Prueba' && (!studentId || wasTrial);
+        return { student: savedStudent, isNew: !studentId, enrolled };
     } catch (error) {
-        console.error('❌ Error saving student:', error);
-        window.showNotification('❌ Error al guardar', 'error');
+        if (error && error.isValidation) {
+            window.showNotification('✋ Faltan datos: revisa la lista en rojo al final del formulario', 'warning');
+        } else {
+            console.error('❌ Error saving student:', error);
+            const denied = /PERMISSION_DENIED|permission_denied/i.test(String((error && (error.code || error.message)) || ''));
+            window.showNotification(denied
+                ? '🚫 No se guardó: tu usuario no puede cambiar valor, tipo de pago, día de pago ni estado de un estudiante ya matriculado. Pídeselo al Director.'
+                : '❌ No se pudo guardar. Revisa la conexión a internet y vuelve a intentar.', 'error');
+        }
+        // re-throw so the form's button comes back from "⏳ Guardando..." (it stayed stuck before)
+        throw error;
     }
 }
+
+// ── Revisión del formulario de matrícula (2 Dic 2026) ────────────────────────────────────
+// Devuelve la lista de problemas en palabras sencillas; vacía = se puede guardar. `d` son
+// los datos leídos del formulario, `existing` la ficha guardada (null si es nueva).
+window.studentFormProblems = function(d, existing, moneyLocked) {
+    const p = [];
+    const digits = (v) => String(v == null ? '' : v).replace(/\D/g, '');
+    const norm = (v) => String(v == null ? '' : v).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const isNew = !existing;
+    const enrolling = isNew || (existing && existing.modalidad === 'Prueba' && d.modalidad !== 'Prueba');
+    const admin = window.isStudentMoneyAdmin();
+
+    // name and phone are only re-checked on an existing ficha when they were changed, so an
+    // old record with a short phone can still be edited (group, notes…) without being blocked
+    const nameTouched = enrolling || norm(existing.nombre) !== norm(d.nombre);
+    const phoneTouched = enrolling || String(existing.telefono || '') !== String(d.telefono || '');
+    if (nameTouched && norm(d.nombre).split(' ').filter(Boolean).length < 2) p.push('<b>Nombre:</b> escribe nombre y apellido.');
+    const doc = digits(d.numDoc);
+    if (enrolling && doc.length < 5) p.push('<b>Número de documento:</b> escribe el número completo.');
+    const phones = String(d.telefono || '').split(/[\/,;]/).map(digits).filter(Boolean);
+    if (phoneTouched && !phones.some(x => x.length >= 10)) p.push('<b>Teléfono:</b> debe tener 10 números (celular). Si es de otro país, escríbelo con el indicativo.');
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.fechaInicio || ''))) p.push('<b>Fecha de inicio:</b> elige el día de la primera clase.');
+    if (enrolling) {
+        const edad = parseInt(d.edad, 10);
+        if (!(edad >= 3 && edad <= 100)) p.push('<b>Edad:</b> escríbela (sirve para saber si necesita acudiente).');
+        else if (edad < 18 && norm(d.acudiente).length < 3) p.push('<b>Acudiente:</b> es menor de edad; escribe el nombre del acudiente.');
+        if (!d.modalidad) p.push('<b>Modalidad:</b> elige una (Presencial, Online…).');
+    }
+    if (d.modalidad === 'Prueba' && !moneyLocked && (Number(d.valor) > 0 || d.cursoTipo)) {
+        p.push('Pusiste <b>valor de mensualidad</b> pero la modalidad sigue en <b>🧪 Prueba</b>. Para matricularlo cambia la modalidad a Presencial u Online (si sigue en prueba, borra el valor y el tipo de curso).');
+    }
+    if (!moneyLocked && !admin && (d.modalidad === 'Presencial' || d.modalidad === 'Online')) {
+        if (d.tipoPago === 'POR_HORAS') {
+            if (!(Number(d.valorHora) > 0)) p.push('<b>Valor por hora:</b> falta.');
+        } else if (!(Number(d.valor) > 0)) {
+            p.push('<b>Valor de la mensualidad:</b> falta. Elige el tipo de curso o escribe el valor acordado.');
+        }
+    }
+    if (!moneyLocked && !(Number(d.diaPago) >= 1 && Number(d.diaPago) <= 31)) p.push('<b>Día de pago:</b> debe ser un número del 1 al 31.');
+
+    // ¿Ya existe? Mismo documento o mismo nombre en otra ficha (11 duplicados en marzo de 2026).
+    const docChanged = isNew || digits(existing.numDoc) !== doc;
+    const nameChanged = isNew || norm(existing.nombre) !== norm(d.nombre);
+    if ((docChanged || nameChanged) && window.StudentManager?.students && !document.getElementById('stuDupOk')?.checked) {
+        const twins = Array.from(window.StudentManager.students.values()).filter(o => o && o.id !== (existing && existing.id) && (
+            (docChanged && doc.length >= 5 && digits(o.numDoc) === doc) ||
+            (nameChanged && norm(o.nombre) && norm(o.nombre) === norm(d.nombre))));
+        if (twins.length > 0) {
+            const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const list = twins.slice(0, 3).map(o =>
+                `<b>${esc(o.nombre)}</b> (${o.status === 'inactive' ? 'inactivo' : 'activo'}${o.grupo ? ', grupo ' + esc(o.grupo) : ''}, doc. ${esc(o.numDoc || '—')})`).join('; ');
+            p.push(`<b>Puede que ya exista:</b> ${list}. Si es la misma persona NO crees otra ficha: cierra y abre la que ya existe.
+                <label style="display: block; margin-top: 0.35rem; font-weight: 600; cursor: pointer;">
+                    <input type="checkbox" id="stuDupOk"> Es OTRA persona (por ejemplo un hermano con el documento del acudiente): guardar de todos modos
+                </label>`);
+        }
+    }
+    return p;
+};
+
+// Pinta (o esconde) la lista de problemas dentro del formulario y la deja a la vista.
+window.showStudentFormProblems = function(problems) {
+    const box = document.getElementById('stuFormProblems');
+    if (!box) return;
+    if (!problems || problems.length === 0) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.innerHTML = `<b>✋ Antes de guardar, corrige esto:</b>
+        <ul style="margin: 0.35rem 0 0 1.1rem; padding: 0;">${problems.map(x => `<li style="margin-bottom: 0.25rem;">${x}</li>`).join('')}</ul>`;
+    box.style.display = 'block';
+    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+};
+
+// Paso siguiente después de matricular: registrar el pago. `opts.pay(id)` abre el formulario
+// de pago del módulo que llamó; sin él se usa window.openPaymentAnywhere.
+window.showEnrollNextStep = function(student, opts = {}) {
+    if (!student || !student.id) return;
+    document.getElementById('enrollNextStep')?.remove();
+    const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const overlay = document.createElement('div');
+    overlay.id = 'enrollNextStep';
+    overlay.style.cssText = 'position: fixed; inset: 0; background: rgba(17,24,39,0.6); display: flex; align-items: center; justify-content: center; z-index: 10040;';
+    overlay.innerHTML = `
+        <div role="dialog" aria-modal="true" style="background: white; border-radius: 10px; padding: 1.5rem; max-width: 480px; width: 92%; box-shadow: 0 20px 50px rgba(0,0,0,0.35);">
+            <h3 style="margin: 0 0 0.5rem 0;">✅ ${esc(student.nombre)} quedó en el sistema</h3>
+            <p style="margin: 0 0 1rem 0; color: #374151; line-height: 1.5;"><b>Paso siguiente:</b> registrar lo que pagó (matrícula y primer mes, o el semestre).
+                Si todavía no ha pagado, déjalo para después: lo encuentras por su nombre en Estudiantes unificado o en Pagos.</p>
+            <div style="display: flex; gap: 0.75rem; justify-content: flex-end; flex-wrap: wrap;">
+                <button type="button" id="enrollNextLater" class="btn btn-secondary">Después</button>
+                <button type="button" id="enrollNextPay" class="btn btn-primary" style="background: #16a34a; border-color: #16a34a;">💵 Registrar el pago ahora</button>
+            </div>
+        </div>`;
+    document.body.appendChild(overlay);
+    overlay.querySelector('#enrollNextLater').onclick = () => overlay.remove();
+    overlay.querySelector('#enrollNextPay').onclick = async () => {
+        overlay.remove();
+        try {
+            if (typeof opts.pay === 'function') await opts.pay(student.id);
+            else await window.openPaymentAnywhere(student.id);
+        } catch (e) {
+            console.error('Paso siguiente (pago):', e);
+            window.showNotification('❌ No se pudo abrir el formulario de pago. Ábrelo desde Pagos.', 'error');
+        }
+    };
+};
+
+// Abre el formulario de pago validado (el mismo de Pagos) desde cualquier módulo: carga
+// primero precios, libros, pagos y excepciones — sin ellos el pago no se puede validar.
+window.openPaymentAnywhere = async function(studentId) {
+    await window.StudentManager.init();
+    await window.PaymentManager.init();
+    if (window.InvoiceStorage) await window.InvoiceStorage.init();
+    if (window.PricingManager && !window.PricingManager.loaded) await window.PricingManager.init();
+    if (window.BookManager && !window.BookManager.loaded) await window.BookManager.init();
+    if (window.PaymentExceptionsManager && !window.PaymentExceptionsManager.loaded) await window.PaymentExceptionsManager.load();
+    if (!window.PricingManager?.loaded) {
+        window.showNotification('⏳ Los precios no cargaron; abre el pago desde el módulo Pagos.', 'warning');
+        return;
+    }
+    window.showPaymentModal(studentId);
+    const modal = document.getElementById('paymentModal');
+    if (modal) modal.style.zIndex = 10001; // above the module view (z-index 10000)
+};
 
 // ============================================
 // SECTION 9: PAYMENT VIEW FUNCTION
@@ -2511,19 +2709,21 @@ function buildPaidThisMonthIndex(records) {
     const monthName = MESES[now.getMonth()];
     const year = now.getFullYear();
     const sums = {};
+    const agreed = {}; // valor manual (año sin precio oficial): cubre el mes completo
     for (const p of records) {
         if (!p || !p.studentId || p.status === 'cancelled') continue;
         if (String(p.month || '').toLowerCase() !== monthName) continue;
         if (Number(p.year) !== year) continue;
         const base = p.baseAmount !== undefined ? Number(p.baseAmount) : Number(p.amount);
         sums[p.studentId] = (sums[p.studentId] || 0) + (Number(base) || 0);
+        if (typeof window.isAgreedFullPayment === 'function' && window.isAgreedFullPayment(p)) agreed[p.studentId] = true;
     }
     const out = {};
     for (const [sid, paid] of Object.entries(sums)) {
         if (paid <= 0) continue;
         const st = window.StudentManager?.students?.get(sid);
         const expected = st && window.getStudentMonthlyTotal ? window.getStudentMonthlyTotal(st) : 0;
-        out[sid] = !expected || paid >= expected ? 'full' : 'partial';
+        out[sid] = !expected || paid >= expected || agreed[sid] ? 'full' : 'partial';
     }
     return out;
 }
