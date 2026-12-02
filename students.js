@@ -509,93 +509,308 @@ function getGrupos2Options(selectedGrupo) {
     return '';
 }
 
-// Botones rápidos de fecha de inicio (2 Dic 2026): mientras un año académico está por empezar,
-// ofrecen el primer día de clases (lunes y sábado) y el primer lunes / sábado del mes siguiente,
-// para no escribir la fecha a mano. Datos: PaymentConfig.academicYears (payments.js).
-function studentStartDateButtonsHTML() {
+// ── Formulario de matrícula POR PASOS (2 Dic 2026) ───────────────────────────────────────
+// Fundador: «muy desordenado y difícil de entender… rediséñalo para que sea más fácil para
+// Felipe, sin quitar información». Es un asistente de 5 pantallas:
+//   1 Estudiante · 2 Acudiente · 3 Clase · 4 Pago · 5 Revisar
+// Cada pantalla pide pocas cosas, «Siguiente» revisa esa pantalla y la última muestra todo
+// para leerlo con el estudiante antes de guardar. Todos los campos conservan su id (stu*):
+// readStudentForm / saveStudentForm leen lo mismo de siempre; las pantallas que no se ven
+// siguen en la página, solo ocultas. Quien pinta el formulario debe llamar después a
+// window.initStudentFormWizard(studentId).
+const STU_STEPS = ['Estudiante', 'Acudiente', 'Clase', 'Pago', 'Revisar'];
+const STU_DOW_ES = { domingo: 0, lunes: 1, martes: 2, miercoles: 3, jueves: 4, viernes: 5, sabado: 6 };
+const STU_DOW_SHORT = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+const STU_DOW_LONG = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+
+function stuEsc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function stuIso(d) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function stuFirstOnOrAfter(isoDate, dows) {
+    const d = new Date(isoDate + 'T12:00:00');
+    for (let i = 0; i < 14 && !dows.includes(d.getDay()); i++) d.setDate(d.getDate() + 1);
+    return stuIso(d);
+}
+function stuLongDate(isoDate, withYear) {
+    const o = { weekday: 'long', day: 'numeric', month: 'long' };
+    if (withYear) o.year = 'numeric';
+    return new Date(isoDate + 'T12:00:00').toLocaleDateString('es-CO', o);
+}
+function stuMoney(n) {
+    return '$' + Math.round(Number(n) || 0).toLocaleString('es-CO');
+}
+
+function stuFormCss() {
+    if (document.getElementById('stuFormCss')) return;
+    const st = document.createElement('style');
+    st.id = 'stuFormCss';
+    st.textContent = `
+.sf-overlay{position:fixed;inset:0;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box}
+.sf-dialog{background:#fff;border-radius:14px;width:min(1120px,100%);height:min(900px,95vh);display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 60px rgba(15,23,42,.35);color:#15233a;text-align:left}
+.sf-dialog *{box-sizing:border-box}
+.sf-form{display:flex;flex-direction:column;flex:1;min-height:0;margin:0}
+.sf-head{flex:none;padding:16px 22px 0}
+.sf-title{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.sf-title h3{margin:0;font-size:1.25rem;line-height:1.2;color:#15233a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sf-x{flex:none;font:inherit;font-size:.9rem;font-weight:600;color:#5b6b82;background:#f1f5f9;border:none;border-radius:8px;padding:.45rem .8rem;cursor:pointer}
+.sf-x:hover{background:#e2e8f0;color:#15233a}
+.sf-steps{display:flex;gap:2px;margin-top:12px;border-bottom:1px solid #e3e9f0}
+.sf-stepbtn{flex:1;min-width:0;display:flex;align-items:center;gap:8px;padding:9px 8px 11px;background:none;border:none;border-bottom:3px solid transparent;margin-bottom:-1px;cursor:pointer;font:inherit;color:#5b6b82;text-align:left}
+.sf-stepbtn .n{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:.85rem;background:#eef2f6;color:#5b6b82}
+.sf-stepbtn .t{font-weight:600;font-size:.92rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sf-stepbtn:hover{color:#15233a}
+.sf-stepbtn.done .n{background:#d9f2ee;color:#0f8f7f}
+.sf-stepbtn.cur{color:#15233a;border-bottom-color:#0f8f7f}
+.sf-stepbtn.cur .n{background:#15233a;color:#fff}
+.sf-stepbtn.bad{color:#b91c1c}
+.sf-stepbtn.bad .n{background:#fee2e2;color:#b91c1c}
+.sf-body{flex:1;min-height:0;overflow-y:auto;padding:18px 22px 16px}
+.sf-panel{display:none}
+.sf-panel.cur{display:block}
+.sf-lead{margin:0 0 4px;font-size:1.15rem;font-weight:700;color:#15233a}
+.sf-sub{margin:0 0 14px;color:#5b6b82;font-size:.92rem;line-height:1.45}
+.sf-two{display:grid;grid-template-columns:minmax(0,1fr) 230px;gap:22px;align-items:start}
+.sf-narrow{max-width:780px}
+.sf-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px}
+.sf-field{grid-column:span 12;min-width:0}
+.sf-field.c3{grid-column:span 3}.sf-field.c4{grid-column:span 4}.sf-field.c5{grid-column:span 5}.sf-field.c6{grid-column:span 6}.sf-field.c8{grid-column:span 8}.sf-field.c9{grid-column:span 9}
+.sf-field>label,.sf-label{display:block;font-weight:600;font-size:.92rem;margin:0 0 6px;color:#15233a}
+.sf-opt{font-weight:400;color:#5b6b82;font-size:.82rem}
+.sf-field input[type=text],.sf-field input[type=tel],.sf-field input[type=email],.sf-field input[type=number],.sf-field input[type=date],.sf-field select{width:100%;padding:.65rem .75rem;border:1.5px solid #d6dee8;border-radius:8px;font:inherit;font-size:1rem;background:#fff;color:#15233a;margin:0}
+.sf-field input:focus,.sf-field select:focus{outline:none;border-color:#0f8f7f;box-shadow:0 0 0 3px #d9f2ee}
+.sf-field input[readonly],.sf-field select:disabled{background:#f1f5f9;color:#5b6b82}
+.sf-field.bad>input,.sf-field.bad>select,.sf-field.bad .sf-daterow input{border-color:#b91c1c;background:#fef2f2}
+.sf-field.bad .sf-choice{border-color:#fca5a5}
+.sf-field.bad>label,.sf-field.bad>.sf-label{color:#b91c1c}
+.sf-hint{display:block;margin-top:6px;font-size:.82rem;color:#5b6b82;line-height:1.4}
+.sf-hint.ok{color:#047857}.sf-hint.warn{color:#b45309}
+.sf-choices{display:flex;flex-wrap:wrap;gap:8px}
+.sf-choice{font:inherit;text-align:left;padding:9px 14px;border:1.5px solid #d6dee8;border-radius:10px;background:#fff;color:#15233a;cursor:pointer;display:grid;gap:1px;align-content:center;min-width:104px;transition:border-color .12s}
+.sf-choice b{font-size:.95rem;font-weight:600}
+.sf-choice small{font-size:.76rem;color:#5b6b82}
+.sf-choice:hover{border-color:#64748b}
+.sf-choice.sel{border-color:#0f8f7f;background:#d9f2ee}
+.sf-choice.sel small{color:#0b5f55}
+.sf-choice:disabled{opacity:.6;cursor:not-allowed}
+.sf-choice:focus-visible,.sf-btn:focus-visible,.sf-stepbtn:focus-visible,.sf-x:focus-visible,.sf-link:focus-visible{outline:3px solid #0f8f7f;outline-offset:2px}
+.sf-note{border-radius:10px;padding:10px 14px;font-size:.92rem;line-height:1.45;margin:0 0 16px;border:1px solid}
+.sf-note ul{margin:.35rem 0 0 1.1rem;padding:0}
+.sf-note li{margin-bottom:.3rem}
+.sf-note.info{background:#f6f8fb;border-color:#e3e9f0;color:#33415a}
+.sf-note.ok{background:#ecfdf5;border-color:#a7f3d0;color:#065f46}
+.sf-note.warn{background:#fffbeb;border-color:#fcd34d;color:#92400e}
+.sf-note.err{background:#fef2f2;border-color:#fca5a5;color:#991b1b}
+.sf-picked{margin:0 0 10px;padding:9px 12px;border-radius:10px;border:1px dashed #cbd5e1;background:#f8fafc;color:#5b6b82;font-size:.92rem}
+.sf-picked.on{border:1.5px solid #0f8f7f;background:#d9f2ee;color:#0b3f39}
+.sf-daterow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
+.sf-daterow label{margin:0;font-weight:600;font-size:.88rem;color:#5b6b82}
+.sf-daterow input[type=date]{width:auto}
+.sf-side{display:grid;gap:14px}
+.sf-photo{margin:0;padding:14px;border:1px solid #e3e9f0;border-radius:12px;background:#f8fafc;text-align:center}
+.sf-photo .sf-label{margin-bottom:10px}
+.sf-photo button{padding:.45rem .7rem;color:#fff;border:none;border-radius:8px;cursor:pointer;font:inherit;font-size:.82rem;font-weight:600}
+.sf-second{margin-top:12px;padding:14px;border:1px dashed #a78bfa;border-radius:12px;background:#faf8ff}
+.sf-review{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:16px}
+.sf-rcard{border:1px solid #e3e9f0;border-radius:12px;padding:12px 14px;min-width:0}
+.sf-rcard h4{margin:0 0 8px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:.95rem;color:#15233a}
+.sf-rcard dl{margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 12px;font-size:.92rem}
+.sf-rcard dt{color:#5b6b82}
+.sf-rcard dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.sf-rcard dd.empty{font-weight:400;color:#94a3b8}
+.sf-link{background:none;border:none;color:#0f766e;font:inherit;font-size:.86rem;font-weight:600;cursor:pointer;padding:0;white-space:nowrap}
+.sf-link:hover{text-decoration:underline}
+.sf-ask{flex:none;display:none;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap;padding:10px 22px;background:#fef2f2;border-top:1px solid #fca5a5;color:#991b1b;font-size:.92rem;font-weight:600}
+.sf-foot{flex:none;display:flex;align-items:center;gap:10px;padding:12px 22px;border-top:1px solid #e3e9f0;background:#f8fafc}
+.sf-foot .sp{flex:1;min-width:0;text-align:center;color:#5b6b82;font-size:.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sf-btn{font:inherit;font-size:1rem;font-weight:600;padding:.7rem 1.25rem;border-radius:9px;border:1.5px solid #d6dee8;background:#fff;color:#15233a;cursor:pointer;white-space:nowrap}
+.sf-btn:hover{border-color:#64748b}
+.sf-btn.next{background:#15233a;border-color:#15233a;color:#fff}
+.sf-btn.next:hover{background:#243450}
+.sf-btn.save{background:#0f8f7f;border-color:#0f8f7f;color:#fff}
+.sf-btn.save:hover{background:#0c7669}
+.sf-btn.danger{background:#b91c1c;border-color:#b91c1c;color:#fff}
+.sf-btn.small{font-size:.88rem;padding:.45rem .8rem}
+.sf-btn:disabled{opacity:.6;cursor:not-allowed}
+#studentFormModal .tb-card.off{display:none}
+@media(max-width:760px){
+.sf-two{grid-template-columns:1fr}
+.sf-field.c3,.sf-field.c4,.sf-field.c5,.sf-field.c6,.sf-field.c8,.sf-field.c9{grid-column:span 12}
+.sf-stepbtn{justify-content:center}.sf-stepbtn .t{display:none}
+.sf-review{grid-template-columns:1fr}
+.sf-head{padding:12px 14px 0}.sf-body{padding:16px 14px 20px}.sf-foot,.sf-ask{padding-left:14px;padding-right:14px}
+.sf-foot .sp{display:none}.sf-foot{justify-content:space-between}
+}
+`;
+    document.head.appendChild(st);
+}
+
+// Opciones como botones grandes en vez de una lista desplegable. Debajo queda un <select>
+// oculto con el MISMO id de siempre, así el resto del código (leer el valor, onchange,
+// bloqueo por permisos) no cambia. options = [valor, texto, explicación corta].
+function stuChoiceHTML(id, options, value, opts = {}) {
+    const val = String(value == null ? '' : value);
+    const list = options.slice();
+    // un valor guardado que ya no está en la lista se conserva (antes se borraba al guardar)
+    if (val && !list.some(o => o[0] === val)) list.push([val, val, 'valor guardado']);
+    const dis = opts.disabled ? 'disabled' : '';
+    return `<select id="${id}" style="display:none" ${opts.onchange ? `onchange="${opts.onchange}"` : ''} ${dis}>
+            ${opts.empty ? `<option value="" ${val ? '' : 'selected'}></option>` : ''}
+            ${list.map(o => `<option value="${stuEsc(o[0])}" ${o[0] === val ? 'selected' : ''}>${stuEsc(o[1])}</option>`).join('')}
+        </select>
+        <div class="sf-choices" data-for="${id}">${list.map(o =>
+            `<button type="button" class="sf-choice${o[0] === val ? ' sel' : ''}" data-v="${stuEsc(o[0])}" ${dis} onclick="stuPick('${id}', this.dataset.v)"><b>${stuEsc(o[1])}</b>${o[2] ? `<small>${stuEsc(o[2])}</small>` : ''}</button>`).join('')}</div>`;
+}
+
+window.stuPick = function(id, value) {
+    const sel = document.getElementById(id);
+    if (!sel || sel.disabled) return;
+    sel.value = value;
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+};
+
+function stuSyncChoices() {
+    document.querySelectorAll('#studentForm .sf-choices[data-for]').forEach(box => {
+        const sel = document.getElementById(box.dataset.for);
+        if (!sel) return;
+        box.querySelectorAll('.sf-choice').forEach(b => b.classList.toggle('sel', b.dataset.v === sel.value));
+    });
+}
+
+// Datos del grupo elegido para mostrarlos en palabras: profesor, horario, libro, cupo y los
+// días de la semana en que tiene clase (de la sala en vivo si existe; si no, del grupo del CRM).
+function stuGroupInfo(gid) {
+    gid = String(gid == null ? '' : gid).trim();
+    if (!gid) return null;
+    const groups = window.GroupsManager2 && window.GroupsManager2.groups;
+    const g = groups ? (groups.get(Number(gid)) || groups.get(gid) || null) : null;
+    let x = null;
+    try {
+        if (typeof trialsLiveRooms === 'function') {
+            x = trialsLiveRooms().find(y => ((y.gs && y.gs.length) ? y.gs : (y.g ? [y.g] : [])).some(z => String(z.groupId) === gid)) || null;
+        }
+    } catch (_) {}
+    const room = (x && x.room) || {};
+    let dow = String(room.days || '').split(',').filter(Boolean).map(Number).filter(n => n >= 0 && n <= 6);
+    if (!dow.length && g) {
+        dow = (g.days || []).map(d => STU_DOW_ES[String(d).normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase()]).filter(n => n != null);
+    }
+    const parts = ['G' + gid];
+    const teacher = room.teacherName || (g && g.teacherName) || '';
+    if (teacher) parts.push(teacher);
+    try {
+        let sched = '';
+        if (room.start && typeof trialsRoomSchedule === 'function') sched = trialsRoomSchedule(room);
+        else if (g) sched = `${g.daysShort || ''} ${typeof trialsFmtTime === 'function' ? trialsFmtTime(g.startTime) : (g.startTime || '')}`.trim();
+        if (sched) parts.push(sched);
+    } catch (_) {}
+    try {
+        const book = room.book != null ? room.book : (g ? g.book : null);
+        const bn = typeof trialsBookNum === 'function' ? trialsBookNum(book) : null;
+        if (bn != null) parts.push('Book ' + bn);
+    } catch (_) {}
+    try {
+        if (g && typeof trialsCapacity === 'function') {
+            const c = trialsCapacity(x || { g, gs: [g] });
+            parts.push(`${c.n}/${c.max}${c.n > c.max ? ' lleno' : ''}`);
+        }
+    } catch (_) {}
+    return { gid, dow: Array.from(new Set(dow)).sort(), label: parts.join(' · ') };
+}
+
+// Fechas rápidas de la primera clase. Con un grupo elegido salen las fechas de ESE grupo
+// (un grupo de sábados no ofrece lunes); sin grupo, las generales del año que va a empezar.
+// Datos del año: PaymentConfig.academicYears (payments.js).
+function stuStartDateOptions(gid) {
     const cfg = window.PaymentConfig;
-    const pad = (n) => String(n).padStart(2, '0');
-    const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-    const today = iso(new Date());
-    const label = (isoDate) => new Date(isoDate + 'T12:00:00').toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' });
-    const btn = (text, isoDate, color) => `<button type="button" onclick="document.getElementById('stuFechaInicio').value='${isoDate}'"
-        style="padding: 0.4rem 0.7rem; border: 1px solid ${color}; background: white; color: ${color}; border-radius: 999px; cursor: pointer; font-size: 0.82rem; font-weight: 600;">${text} · ${label(isoDate)}</button>`;
-    const firstOnOrAfter = (isoDate, weekday) => {
-        const d = new Date(isoDate + 'T12:00:00');
-        while (d.getDay() !== weekday) d.setDate(d.getDate() + 1);
-        return iso(d);
-    };
+    const today = stuIso(new Date());
+    const info = stuGroupInfo(gid);
+    const dow = info && info.dow.length ? info.dow : null;
     const out = [];
     Object.entries((cfg && cfg.academicYears) || {}).forEach(([year, ay]) => {
         const until = new Date(ay.classesStart + 'T12:00:00');
         until.setDate(until.getDate() + 60);
-        if (today < ay.enrollmentOpens || today > iso(until)) return;
+        if (today < ay.enrollmentOpens || today > stuIso(until)) return;
         const [y, m] = ay.classesStart.split('-').map(Number);
-        const nextFirst = m === 12 ? `${y + 1}-01-01` : `${y}-${pad(m + 1)}-01`;
+        const nextFirst = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
         const nextName = new Date(nextFirst + 'T12:00:00').toLocaleDateString('es-CO', { month: 'long' });
-        out.push(btn(`${year} entre semana`, ay.classesStart, '#4f46e5'));
-        out.push(btn(`${year} sábados`, ay.saturdayStart, '#4f46e5'));
-        out.push(btn(`Desde ${nextName}`, firstOnOrAfter(nextFirst, 1), '#0f766e'));
-        out.push(btn(`Desde ${nextName} (sábados)`, firstOnOrAfter(nextFirst, 6), '#0f766e'));
+        if (dow) {
+            const satOnly = dow.length === 1 && dow[0] === 6;
+            out.push({ t: `Inicio de clases ${year}`, iso: (satOnly && ay.saturdayStart) ? ay.saturdayStart : stuFirstOnOrAfter(ay.classesStart, dow) });
+            out.push({ t: `Empieza en ${nextName}`, iso: stuFirstOnOrAfter(nextFirst, dow) });
+        } else {
+            out.push({ t: `Inicio ${year} · entre semana`, iso: ay.classesStart });
+            if (ay.saturdayStart) out.push({ t: `Inicio ${year} · sábados`, iso: ay.saturdayStart });
+            out.push({ t: `Desde ${nextName} · entre semana`, iso: stuFirstOnOrAfter(nextFirst, [1]) });
+            out.push({ t: `Desde ${nextName} · sábados`, iso: stuFirstOnOrAfter(nextFirst, [6]) });
+        }
     });
-    out.push(btn('Hoy', today, '#6b7280'));
-    return out.join('');
+    out.push(dow ? { t: 'Próxima clase de este grupo', iso: stuFirstOnOrAfter(today, dow) } : { t: 'Empieza hoy', iso: today });
+    return out;
+}
+
+function stuRenderDateBtns() {
+    const box = document.getElementById('stuFechaBtns'), input = document.getElementById('stuFechaInicio');
+    if (!box || !input) return;
+    const cur = input.value;
+    const seen = new Set();
+    box.innerHTML = stuStartDateOptions(document.getElementById('stuGrupo')?.value)
+        .filter(o => !seen.has(o.iso) && seen.add(o.iso))
+        .map(o => `<button type="button" class="sf-choice${o.iso === cur ? ' sel' : ''}" onclick="stuPickDate('${o.iso}')"><b>${stuEsc(o.t)}</b><small>${stuEsc(stuLongDate(o.iso))}</small></button>`).join('');
+}
+
+window.stuPickDate = function(iso) {
+    const el = document.getElementById('stuFechaInicio');
+    if (!el) return;
+    el.value = iso;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+};
+
+function stuDateInfoHTML() {
+    const v = document.getElementById('stuFechaInicio')?.value || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return 'Es el día de su PRIMERA clase. De esta fecha sale el primer mes que debe pagar.';
+    const d = new Date(v + 'T12:00:00');
+    const month = d.toLocaleDateString('es-CO', { month: 'long', year: 'numeric' });
+    let html = `Primera clase: <b>${stuEsc(stuLongDate(v, true))}</b>. El primer mes que debe pagar es <b>${stuEsc(month)}</b>.`;
+    const info = stuGroupInfo(document.getElementById('stuGrupo')?.value);
+    if (info && info.dow.length && !info.dow.includes(d.getDay())) {
+        html += `<span class="sf-hint warn">⚠️ Ese día es ${STU_DOW_LONG[d.getDay()]} y el grupo G${stuEsc(info.gid)} tiene clase ${info.dow.map(n => STU_DOW_SHORT[n]).join(' · ')}. Revisa la fecha o el grupo.</span>`;
+    }
+    const w = window._stuWizard;
+    if (w && !w.isEdit) {
+        const days = Math.round((new Date(stuIso(new Date()) + 'T12:00:00') - d) / 86400000);
+        if (days > 45) html += `<span class="sf-hint warn">⚠️ Esa fecha fue hace ${days} días. Revisa que el año esté bien.</span>`;
+    }
+    return html;
 }
 
 function renderStudentForm(student = null) {
+    stuFormCss();
     const isEdit = !!student;
+    const e = stuEsc;
     // Price fields are Director-only on a registered student — but a 🧪 Prueba
     // record (Test Class, no value yet) is converted to a real enrollment by
     // reception, so staff may set course type / value ONCE (15 Sep 2026).
     const priceLocked = isEdit && !window.isStudentMoneyAdmin() && !window.isTrialRecord(student);
-    return `
-        <div id="studentFormModal" style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; 
-             background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; z-index: 1000;">
-            <div style="background: white; padding: 2rem; border-radius: 8px; max-width: 1240px; width: 94%;
-                        max-height: 90vh; overflow-y: auto;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem;">
-                    <h3>${isEdit ? '✏️ Editar' : '➕ Nuevo'} Estudiante</h3>
-                    <button onclick="closeStudentFormModal()" style="background: none; border: none; font-size: 1.5rem; cursor: pointer;">
-                        ✖
-                    </button>
-                </div>
-                <form id="studentForm" style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+    const lockRO = priceLocked ? 'readonly' : '';
+    const lockDis = priceLocked ? 'disabled' : '';
+    const porHoras = student?.tipoPago === 'POR_HORAS';
+    const hasSecond = !!(student && (student.grupo2 || Number(student.valor2) > 0 || student.cursoTipo2));
+    const docOptions = (cur, withEmpty) => (withEmpty ? `<option value="" ${!cur ? 'selected' : ''}>Seleccionar</option>` : '') +
+        [['C.C', 'C.C · Cédula'], ['T.I', 'T.I · Tarjeta de identidad'], ['C.E', 'C.E · Cédula de extranjería'], ['PAS', 'Pasaporte'], ['PPT', 'PPT']]
+            .map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join('');
 
-                    <!-- Photo Section - spans both columns -->
-                    <div class="form-group" style="grid-column: span 2; display: flex; justify-content: center; padding: 1rem; background: #f9fafb; border-radius: 8px; margin-bottom: 0.5rem;">
-                        <div style="text-align: center;">
-                            <div id="studentPhotoPreview" style="width: 120px; height: 120px; border-radius: 50%; background: #e5e7eb; display: flex; align-items: center; justify-content: center; margin: 0 auto 1rem; overflow: hidden; border: 3px solid #d1d5db;">
-                                ${student?.photoUrl ?
-                                    `<img src="${student.photoUrl}" style="width: 100%; height: 100%; object-fit: cover;">` :
-                                    `<span style="font-size: 3rem; color: #9ca3af;">👤</span>`
-                                }
-                            </div>
-                            <input type="hidden" id="stuPhotoUrl" value="${student?.photoUrl || ''}">
-                            <div style="display: flex; gap: 0.5rem; justify-content: center; flex-wrap: wrap;">
-                                <button type="button" onclick="captureStudentPhoto()" style="padding: 0.5rem 1rem; background: #3b82f6; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.85rem;">
-                                    📷 Tomar Foto
-                                </button>
-                                <button type="button" onclick="uploadStudentPhoto()" style="padding: 0.5rem 1rem; background: #10b981; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.85rem;">
-                                    📁 Subir Archivo
-                                </button>
-                                ${student?.photoUrl ? `
-                                <button type="button" onclick="removeStudentPhoto()" style="padding: 0.5rem 1rem; background: #ef4444; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.85rem;">
-                                    🗑️ Quitar
-                                </button>
-                                ` : ''}
-                            </div>
-                            <input type="file" id="stuPhotoFile" accept="image/*" style="display: none;" onchange="handlePhotoFileSelect(event)">
-                        </div>
-                    </div>
-
-                    ${(() => {
-                        // 🎥 Live-class summary (from the last getB2BStudents fetch)
-                        const live = student?.tutorboxUid ? (window._liveByUid || {})[student.tutorboxUid] : null;
-                        if (!student?.tutorboxUid) return '';
-                        const lc = live?.liveClass;
-                        const href = `https://tutorbox.app/admin/student?uid=${encodeURIComponent(student.tutorboxUid)}${lc?.lastCode ? `&c=${lc.lastCode}` : ''}&name=${encodeURIComponent(student.nombre || '')}`;
-                        return `
-                    <div class="form-group" style="grid-column: span 2; background: #ecfeff; border: 1px solid #a5f3fc; border-radius: 8px; padding: 0.75rem 1rem; margin-bottom: 0.5rem;">
+    // 🎥 Live-class summary (from the last getB2BStudents fetch) — solo fichas con cuenta TutorBox
+    const liveBox = (() => {
+        if (!student?.tutorboxUid) return '';
+        const live = (window._liveByUid || {})[student.tutorboxUid] || null;
+        const lc = live?.liveClass;
+        const href = `https://tutorbox.app/admin/student?uid=${encodeURIComponent(student.tutorboxUid)}${lc?.lastCode ? `&c=${lc.lastCode}` : ''}&name=${encodeURIComponent(student.nombre || '')}`;
+        return `
+                    <div style="margin-top: 18px; background: #ecfeff; border: 1px solid #a5f3fc; border-radius: 10px; padding: 0.75rem 1rem;">
                         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
                             <strong style="color: #155e75;">🎥 Clases en vivo (TutorBox)</strong>
                             <a href="${href}" target="_blank" rel="noopener" style="font-size: 0.8rem; color: #0e7490; font-weight: 600;">Ver historial completo ↗</a>
@@ -611,214 +826,559 @@ function renderStudentForm(student = null) {
                         </div>` : `
                         <div style="font-size: 0.85rem; color: #64748b; margin-top: 0.35rem;">Cuenta creada (${live.email || ''}), código <b style="font-family: monospace;">${live.loginCode || '—'}</b>. Aún no ha entrado a una clase en vivo${live.lastCodeLogin ? ` — último login con código ${live.lastCodeLogin.slice(0, 10)}` : ''}.</div>`}
                     </div>`;
-                    })()}
+    })();
 
-                    <div class="stu-step" style="grid-column: 1 / -1; margin-top: 0.5rem; padding: 0.45rem 0.75rem; background: #eef2ff; border-left: 4px solid #4f46e5; border-radius: 4px; color: #312e81;">
-                        <strong>1 · Datos del estudiante</strong>
-                    </div>
-
-                    <div class="form-group">
-                        <label>Nombre Completo*</label>
-                        <input type="text" id="stuNombre" value="${student?.nombre || ''}" required>
-                    </div>
-                    
-                    <div class="form-group">
-                        <label>Tipo Documento</label>
-                        <select id="stuTipoDoc">
-                            <option value="C.C" ${student?.tipoDoc === 'C.C' ? 'selected' : ''}>C.C</option>
-                            <option value="T.I" ${student?.tipoDoc === 'T.I' ? 'selected' : ''}>T.I</option>
-                            <option value="C.E" ${student?.tipoDoc === 'C.E' ? 'selected' : ''}>C.E</option>
-                            <option value="PAS" ${student?.tipoDoc === 'PAS' ? 'selected' : ''}>Pasaporte</option>
-                            <option value="PPT" ${student?.tipoDoc === 'PPT' ? 'selected' : ''}>PPT</option>
-                        </select>
-                    </div>
-                    
-                    <div class="form-group">
-                        <label>Número Documento*</label>
-                        <input type="text" id="stuNumDoc" value="${student?.numDoc || ''}" required>
-                    </div>
-                    
-                    <div class="form-group">
-                        <label>Edad</label>
-                        <input type="number" id="stuEdad" value="${student?.edad || ''}" min="3" max="100">
-                    </div>
-                    
-                    <div class="form-group">
-                        <label>Teléfono (celular, 10 números)*</label>
-                        <input type="tel" id="stuTelefono" value="${student?.telefono || ''}" required>
-                    </div>
-                    
-                    <div class="form-group">
-                        <label>Correo</label>
-                        <input type="email" id="stuCorreo" value="${student?.correo || ''}">
-                    </div>
-                    
-                    <div class="stu-step" style="grid-column: 1 / -1; margin-top: 0.5rem; padding: 0.45rem 0.75rem; background: #eef2ff; border-left: 4px solid #4f46e5; border-radius: 4px; color: #312e81;">
-                        <strong>2 · Acudiente</strong> <span style="font-weight: 400; font-size: 0.85rem; color: #4338ca;">— obligatorio si es menor de edad</span>
-                    </div>
-
-                    <div class="form-group">
-                        <label>Nombre del acudiente</label>
-                        <input type="text" id="stuAcudiente" value="${student?.acudiente || ''}">
-                    </div>
-
-                    <div class="form-group">
-                        <label>Tipo Doc. Acudiente</label>
-                        <select id="stuTipoDocAcudiente">
-                            <option value="" ${!student?.tipoDocAcudiente ? 'selected' : ''}>Seleccionar</option>
-                            <option value="C.C" ${student?.tipoDocAcudiente === 'C.C' ? 'selected' : ''}>C.C</option>
-                            <option value="T.I" ${student?.tipoDocAcudiente === 'T.I' ? 'selected' : ''}>T.I</option>
-                            <option value="C.E" ${student?.tipoDocAcudiente === 'C.E' ? 'selected' : ''}>C.E</option>
-                            <option value="PAS" ${student?.tipoDocAcudiente === 'PAS' ? 'selected' : ''}>Pasaporte</option>
-                            <option value="PPT" ${student?.tipoDocAcudiente === 'PPT' ? 'selected' : ''}>PPT</option>
-                        </select>
-                    </div>
-                    
-                    <div class="form-group">
-                        <label>Número Doc. Acudiente</label>
-                        <input type="text" id="stuDocAcudiente" value="${student?.docAcudiente || ''}">
-                    </div>
-                    
-                    <div class="form-group" style="grid-column: span 2;">
-                        <label>🏫 Colegio <small style="color:#6b7280;">(opcional — adultos sin colegio lo dejan vacío)</small></label>
-                        ${window.ColegioPicker ? window.ColegioPicker.html('stu', student?.colegio || null) : ''}
-                    </div>
-                    
-                    <div class="stu-step" style="grid-column: 1 / -1; margin-top: 0.5rem; padding: 0.45rem 0.75rem; background: #eef2ff; border-left: 4px solid #4f46e5; border-radius: 4px; color: #312e81;">
-                        <strong>3 · Curso y grupo</strong>
-                    </div>
-
-                    <div class="form-group">
-                        <label>Curso (idioma)</label>
-                        <select id="stuIdioma">
-                            ${[['Inglés', 'Inglés'], ['Español', 'Español (para extranjeros)'], ['Francés', 'Francés']].map(([v, l]) =>
-                                `<option value="${v}" ${(student?.idioma || 'Inglés') === v ? 'selected' : ''}>${l}</option>`).join('')}
-                        </select>
-                    </div>
-
-                    <div class="form-group">
-                        <label>Modalidad</label>
-                        <select id="stuModalidad" onchange="handleModalidadChange()">
-                            <option value="">Seleccionar</option>
-                            <option value="Presencial" ${student?.modalidad === 'Presencial' ? 'selected' : ''}>Presencial</option>
-                            <option value="Compañia" ${student?.modalidad === 'Compañia' ? 'selected' : ''}>Compañía</option>
-                            <option value="Escuela" ${student?.modalidad === 'Escuela' ? 'selected' : ''}>Escuela</option>
-                            <option value="Online" ${student?.modalidad === 'Online' ? 'selected' : ''}>Online</option>
-                            <option value="Privadas" ${student?.modalidad === 'Privadas' ? 'selected' : ''}>Privadas</option>
-                            <option value="Prueba" ${student?.modalidad === 'Prueba' ? 'selected' : ''}>🧪 Prueba (Test Class, sin valor)</option>
-                        </select>
-                    </div>
-
-                    <div class="form-group" id="modalidadDetalleGroup" style="display: ${student?.modalidad === 'Compañia' || student?.modalidad === 'Escuela' ? 'block' : 'none'};">
-                        <label id="modalidadDetalleLabel">
-                            ${student?.modalidad === 'Compañia' ? 'Compañía' : student?.modalidad === 'Escuela' ? 'Escuela' : 'Detalle'}
-                        </label>
-                        <select id="stuModalidadDetalle">
-                            <option value="">Seleccionar</option>
-                            ${student?.modalidad === 'Compañia' ? `
-                                <option value="COATS" ${student?.modalidadDetalle === 'COATS' ? 'selected' : ''}>COATS</option>
-                                <option value="OTRA" ${student?.modalidadDetalle === 'OTRA' ? 'selected' : ''}>OTRA</option>
-                            ` : student?.modalidad === 'Escuela' ? `
-                                <option value="Hogar Nazareth" ${student?.modalidadDetalle === 'Hogar Nazareth' ? 'selected' : ''}>Hogar Nazareth</option>
-                                <option value="Remigio" ${student?.modalidadDetalle === 'Remigio' ? 'selected' : ''}>Remigio</option>
-                                <option value="otro" ${student?.modalidadDetalle === 'otro' ? 'selected' : ''}>Otro</option>
-                            ` : ''}
-                        </select>
-                    </div>
-
-                    <div class="form-group" style="grid-column: 1 / -1;">
-                        <label>Fecha de inicio de clases*</label>
-                        <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center;">
-                            <input type="date" id="stuFechaInicio" value="${student?.fechaInicio || ''}" required style="max-width: 190px;">
-                            ${studentStartDateButtonsHTML()}
+    return `
+        <div id="studentFormModal" class="sf-overlay" style="z-index: 1000;">
+            <div class="sf-dialog" role="dialog" aria-modal="true">
+                <form id="studentForm" class="sf-form" novalidate autocomplete="off">
+                    <div class="sf-head">
+                        <div class="sf-title">
+                            <h3>${isEdit ? `✏️ Editar ficha: ${e(student.nombre || 'estudiante')}` : '➕ Matricular estudiante nuevo'}</h3>
+                            <button type="button" class="sf-x" onclick="stuAskClose()">✖ Cerrar</button>
                         </div>
-                        <small style="color: #6b7280; display: block; margin-top: 0.25rem;">Es el día de su PRIMERA clase. De esta fecha sale el primer mes que debe pagar.</small>
+                        <div class="sf-steps">
+                            ${STU_STEPS.map((t, i) => `<button type="button" class="sf-stepbtn${i === 0 ? ' cur' : ''}" data-step="${i + 1}" onclick="stuGoStep(${i + 1})"><span class="n">${i + 1}</span><span class="t">${t}</span></button>`).join('')}
+                        </div>
                     </div>
 
-                    <div class="form-group" style="grid-column: 1 / -1;">
-                        <label>Grupo — toca la tarjeta (franja · nivel · profesor · cupo)</label>
-                        ${typeof trialsBoardHTML === 'function'
-                            ? trialsBoardHTML('stuGrupo', student?.grupo || '', { allGroups: true, clearLabel: 'Sin asignar' })
-                            : `<select id="stuGrupo"><option value="">Sin asignar</option>${getGrupos2Options(student?.grupo)}</select>`}
+                    <div class="sf-body" id="stuFormBody">
+
+                        <!-- ═══ 1 · Estudiante ═══ -->
+                        <section class="sf-panel cur" data-step="1">
+                            <p class="sf-lead">¿Quién es el estudiante?</p>
+                            <p class="sf-sub">Escribe los datos como aparecen en el documento de identidad. Los que tienen * son obligatorios.</p>
+                            <div id="stuStepBox1" class="sf-note err" style="display: none;"></div>
+                            <div class="sf-two">
+                                <div class="sf-grid">
+                                    <div class="sf-field">
+                                        <label for="stuNombre">Nombre completo *</label>
+                                        <input type="text" id="stuNombre" value="${e(student?.nombre)}" placeholder="Nombres y apellidos">
+                                    </div>
+                                    <div class="sf-field c3">
+                                        <label for="stuEdad">Edad *</label>
+                                        <input type="number" id="stuEdad" value="${e(student?.edad)}" min="3" max="100" placeholder="Años">
+                                    </div>
+                                    <div class="sf-field c4">
+                                        <label for="stuTipoDoc">Tipo de documento</label>
+                                        <select id="stuTipoDoc">${docOptions(student?.tipoDoc || 'C.C', false)}</select>
+                                    </div>
+                                    <div class="sf-field c5">
+                                        <label for="stuNumDoc">Número de documento *</label>
+                                        <input type="text" id="stuNumDoc" value="${e(student?.numDoc)}" placeholder="Solo el número, sin puntos">
+                                    </div>
+                                    <div class="sf-field" style="margin-top: -10px;"><small id="stuEdadHint" class="sf-hint" style="margin-top: 0;"></small></div>
+                                    <div class="sf-field c6">
+                                        <label for="stuTelefono">Celular *</label>
+                                        <input type="tel" id="stuTelefono" value="${e(student?.telefono)}" placeholder="Ej. 3115557788">
+                                        <small id="stuTelHint" class="sf-hint"></small>
+                                    </div>
+                                    <div class="sf-field c6">
+                                        <label for="stuCorreo">Correo <span class="sf-opt">(opcional)</span></label>
+                                        <input type="email" id="stuCorreo" value="${e(student?.correo)}" placeholder="nombre@correo.com">
+                                    </div>
+                                </div>
+                                <aside class="sf-side">
+                                    <div class="form-group sf-photo">
+                                        <span class="sf-label">Foto <span class="sf-opt">(opcional)</span></span>
+                                        <div id="studentPhotoPreview" style="width: 104px; height: 104px; border-radius: 50%; background: #e5e7eb; display: flex; align-items: center; justify-content: center; margin: 0 auto 0.75rem; overflow: hidden; border: 3px solid #d1d5db;">
+                                            ${student?.photoUrl ?
+                                                `<img src="${e(student.photoUrl)}" style="width: 100%; height: 100%; object-fit: cover;">` :
+                                                `<span style="font-size: 3rem; color: #9ca3af;">👤</span>`
+                                            }
+                                        </div>
+                                        <input type="hidden" id="stuPhotoUrl" value="${e(student?.photoUrl)}">
+                                        <div style="display: flex; gap: 0.4rem; justify-content: center; flex-wrap: wrap;">
+                                            <button type="button" onclick="captureStudentPhoto()" style="background: #3b82f6;">📷 Tomar foto</button>
+                                            <button type="button" onclick="uploadStudentPhoto()" style="background: #10b981;">📁 Subir archivo</button>
+                                            ${student?.photoUrl ? `<button type="button" class="remove-photo-btn" onclick="removeStudentPhoto()" style="background: #ef4444;">🗑️ Quitar</button>` : ''}
+                                        </div>
+                                        <input type="file" id="stuPhotoFile" accept="image/*" style="display: none;" onchange="handlePhotoFileSelect(event)">
+                                    </div>
+                                </aside>
+                            </div>
+                            ${liveBox}
+                        </section>
+
+                        <!-- ═══ 2 · Acudiente ═══ -->
+                        <section class="sf-panel" data-step="2">
+                            <p class="sf-lead">Acudiente y colegio</p>
+                            <p class="sf-sub">El acudiente es el adulto que responde por un estudiante menor de edad.</p>
+                            <div id="stuAcuNote" class="sf-note info"></div>
+                            <div id="stuStepBox2" class="sf-note err" style="display: none;"></div>
+                            <div class="sf-grid sf-narrow">
+                                <div class="sf-field">
+                                    <label for="stuAcudiente">Nombre del acudiente <span class="sf-opt" id="stuAcuReq"></span></label>
+                                    <input type="text" id="stuAcudiente" value="${e(student?.acudiente)}" placeholder="Nombres y apellidos del papá, la mamá o el adulto responsable">
+                                </div>
+                                <div class="sf-field c4">
+                                    <label for="stuTipoDocAcudiente">Tipo de documento del acudiente</label>
+                                    <select id="stuTipoDocAcudiente">${docOptions(student?.tipoDocAcudiente || '', true)}</select>
+                                </div>
+                                <div class="sf-field c8">
+                                    <label for="stuDocAcudiente">Número de documento del acudiente</label>
+                                    <input type="text" id="stuDocAcudiente" value="${e(student?.docAcudiente)}" placeholder="Solo el número, sin puntos">
+                                </div>
+                                <div class="sf-field">
+                                    <label>🏫 Colegio <span class="sf-opt">(opcional — adultos sin colegio lo dejan vacío)</span></label>
+                                    ${window.ColegioPicker ? window.ColegioPicker.html('stu', student?.colegio || null) : ''}
+                                </div>
+                            </div>
+                        </section>
+
+                        <!-- ═══ 3 · Clase ═══ -->
+                        <section class="sf-panel" data-step="3">
+                            <p class="sf-lead">¿Qué va a estudiar y en qué grupo?</p>
+                            <p class="sf-sub">Elige en orden: el curso, la modalidad, el grupo y el día de la primera clase.</p>
+                            <div id="stuStepBox3" class="sf-note err" style="display: none;"></div>
+                            <div class="sf-grid">
+                                <div class="sf-field">
+                                    <span class="sf-label">Curso (idioma)</span>
+                                    ${stuChoiceHTML('stuIdioma', [['Inglés', 'Inglés'], ['Español', 'Español', 'para extranjeros'], ['Francés', 'Francés']], student?.idioma || 'Inglés')}
+                                </div>
+                                <div class="sf-field">
+                                    <span class="sf-label">Modalidad *</span>
+                                    ${stuChoiceHTML('stuModalidad', [
+                                        ['Presencial', 'Presencial', 'clases en grupo'],
+                                        ['Online', 'Online', 'por internet'],
+                                        ['Privadas', 'Privadas', 'clases particulares, por horas'],
+                                        ['Compañia', 'Compañía', 'convenio con empresa'],
+                                        ['Escuela', 'Escuela', 'convenio con colegio'],
+                                        ['Prueba', '🧪 Prueba', 'Test Class, sin valor']
+                                    ], student?.modalidad || '', { onchange: 'handleModalidadChange()', empty: true })}
+                                    <div id="modalidadDetalleGroup" style="display: ${student?.modalidad === 'Compañia' || student?.modalidad === 'Escuela' ? 'block' : 'none'}; margin-top: 12px; max-width: 360px;">
+                                        <label id="modalidadDetalleLabel" class="sf-label" for="stuModalidadDetalle">
+                                            ${student?.modalidad === 'Compañia' ? 'Compañía' : student?.modalidad === 'Escuela' ? 'Escuela' : 'Detalle'}
+                                        </label>
+                                        <select id="stuModalidadDetalle">
+                                            <option value="">Seleccionar</option>
+                                            ${student?.modalidad === 'Compañia' ? `
+                                                <option value="COATS" ${student?.modalidadDetalle === 'COATS' ? 'selected' : ''}>COATS</option>
+                                                <option value="OTRA" ${student?.modalidadDetalle === 'OTRA' ? 'selected' : ''}>OTRA</option>
+                                            ` : student?.modalidad === 'Escuela' ? `
+                                                <option value="Hogar Nazareth" ${student?.modalidadDetalle === 'Hogar Nazareth' ? 'selected' : ''}>Hogar Nazareth</option>
+                                                <option value="Remigio" ${student?.modalidadDetalle === 'Remigio' ? 'selected' : ''}>Remigio</option>
+                                                <option value="otro" ${student?.modalidadDetalle === 'otro' ? 'selected' : ''}>Otro</option>
+                                            ` : ''}
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="sf-field">
+                                    <span class="sf-label">Grupo <span class="sf-opt">— toca la tarjeta del grupo (franja · nivel · profesor · cupo)</span></span>
+                                    <div id="stuGrupoPicked" class="sf-picked"></div>
+                                    ${typeof trialsBoardHTML === 'function'
+                                        ? trialsBoardHTML('stuGrupo', student?.grupo || '', { allGroups: true, clearLabel: 'Sin asignar' })
+                                        : `<select id="stuGrupo"><option value="">Sin asignar</option>${getGrupos2Options(student?.grupo)}</select>`}
+                                </div>
+                                <div class="sf-field" id="stuFechaBox">
+                                    <span class="sf-label">Primera clase * <span class="sf-opt" id="stuFechaFor">— toca una fecha o escribe otra</span></span>
+                                    <div id="stuFechaBtns" class="sf-choices"></div>
+                                    <div class="sf-daterow">
+                                        <label for="stuFechaInicio">Otra fecha:</label>
+                                        <input type="date" id="stuFechaInicio" value="${e(student?.fechaInicio)}">
+                                    </div>
+                                    <small id="stuFechaInfo" class="sf-hint"></small>
+                                </div>
+                            </div>
+                        </section>
+
+                        <!-- ═══ 4 · Pago ═══ -->
+                        <section class="sf-panel" data-step="4">
+                            <p class="sf-lead">¿Cuánto va a pagar y qué día?</p>
+                            <p class="sf-sub">Aquí queda anotado el acuerdo: cuánto paga al mes y qué día del mes.</p>
+                            ${!isEdit ? `<div class="sf-note info">💵 <b>La plata que entrega hoy NO se escribe aquí.</b> Al guardar, el sistema te ofrece el paso siguiente, <b>Registrar el pago</b>, donde eliges el mes, el valor y cómo pagó.</div>` : ''}
+                            ${priceLocked ? '<div class="sf-note warn">🔒 Solo el Director puede cambiar la forma de pago, el valor y el día de pago de un estudiante ya registrado.</div>' : ''}
+                            ${isEdit && !priceLocked && !window.isStudentMoneyAdmin() ? '<div class="sf-note ok">🧪 Registro de prueba: puedes fijar el tipo de curso y el valor una sola vez. Después solo el Director podrá cambiarlos.</div>' : ''}
+                            <div id="stuPruebaNote" class="sf-note warn" style="display: none;">🧪 Está como <b>clase de prueba</b>: no lleva valor. Deja vacíos el tipo de curso y el valor. Si ya se va a matricular, vuelve al paso 3 y cambia la modalidad.</div>
+                            <div id="stuStepBox4" class="sf-note err" style="display: none;"></div>
+                            <div class="sf-grid sf-narrow">
+                                <div class="sf-field">
+                                    <span class="sf-label">Forma de pago</span>
+                                    ${stuChoiceHTML('stuTipoPago', [
+                                        ['MENSUAL', 'Mensual', 'paga cada mes'],
+                                        ['SEMESTRAL', 'Semestral', 'paga el semestre completo'],
+                                        ['POR_HORAS', 'Por horas', 'clases privadas']
+                                    ], student?.tipoPago || 'MENSUAL', { onchange: 'handleTipoPagoChange()', disabled: priceLocked })}
+                                </div>
+
+                                <div class="sf-field" id="valorMensualGroup" style="display: ${porHoras ? 'none' : 'block'};">
+                                    <div class="sf-grid">
+                                        <div class="sf-field c6">
+                                            <label for="stuCursoTipo">Tipo de curso <span class="sf-opt">— pone el precio oficial</span></label>
+                                            <select id="stuCursoTipo" onchange="applyCursoTipo('1')" ${lockDis}>
+                                                <option value="">— Elegir tipo de curso —</option>
+                                                ${getCursoTipoOptions(student?.cursoTipo)}
+                                            </select>
+                                        </div>
+                                        <div class="sf-field c6">
+                                            <label for="stuValor">Valor de la mensualidad ($) <span class="sf-opt">— el valor ACORDADO</span></label>
+                                            <input type="number" id="stuValor" value="${e(student?.valor)}" min="0" placeholder="Valor mensual, sin puntos" ${lockRO}>
+                                            <small id="stuValorHint" class="sf-hint"></small>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div class="sf-field c6" id="valorHoraGroup" style="display: ${porHoras ? 'block' : 'none'};">
+                                    <label for="stuValorHora">Valor por hora ($)</label>
+                                    <input type="number" id="stuValorHora" value="${e(student?.valorHora)}" min="0" placeholder="Valor por hora, sin puntos" step="0.01" ${lockRO}>
+                                    <small id="stuValorHoraHint" class="sf-hint"></small>
+                                </div>
+
+                                <div class="sf-field c6">
+                                    <label for="stuDiaPago">Día de pago (del 1 al 31)</label>
+                                    <input type="number" id="stuDiaPago" value="${e(student?.diaPago || '1')}" min="1" max="31" ${lockRO}>
+                                    <small id="stuDiaHint" class="sf-hint"></small>
+                                </div>
+
+                                <div class="sf-field" id="segundoCursoGroup" style="display: ${porHoras ? 'none' : 'block'};">
+                                    <button type="button" id="stuSecondToggle" class="sf-btn small" onclick="stuToggleSecond()"></button>
+                                    <div id="stuSecondBody" class="sf-second" style="display: ${hasSecond ? 'block' : 'none'};">
+                                        <span class="sf-label">Segundo curso <span class="sf-opt">(opcional)</span></span>
+                                        <small class="sf-hint" style="margin: 0 0 12px;">
+                                            Para estudiantes que toman dos cursos (ej: entre semana + sábados).
+                                            La mensualidad total a facturar será la suma de los dos valores.
+                                        </small>
+                                        <span class="sf-label">Grupo del segundo curso — toca la tarjeta</span>
+                                        ${typeof trialsBoardHTML === 'function'
+                                            ? trialsBoardHTML('stuGrupo2', student?.grupo2 || '', { allGroups: true, clearLabel: 'Sin segundo curso', legend: false })
+                                            : `<select id="stuGrupo2"><option value="">Sin segundo curso</option>${getGrupos2Options(student?.grupo2)}</select>`}
+                                        <div class="sf-grid" style="margin-top: 14px;">
+                                            <div class="sf-field c6">
+                                                <label for="stuCursoTipo2">Tipo de curso (segundo curso)</label>
+                                                <select id="stuCursoTipo2" onchange="applyCursoTipo('2')" ${lockDis}>
+                                                    <option value="">— Elegir tipo de curso —</option>
+                                                    ${getCursoTipoOptions(student?.cursoTipo2)}
+                                                </select>
+                                            </div>
+                                            <div class="sf-field c6">
+                                                <label for="stuValor2">Valor mensualidad segundo curso ($)</label>
+                                                <input type="number" id="stuValor2" value="${e(student?.valor2)}" min="0" placeholder="0 = sin cobro adicional" ${lockRO}>
+                                                <small id="stuValor2Hint" class="sf-hint"></small>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
+
+                        <!-- ═══ 5 · Revisar ═══ -->
+                        <section class="sf-panel" data-step="5">
+                            <p class="sf-lead">Revisa antes de guardar</p>
+                            <p class="sf-sub">Lee estos datos en voz alta con el estudiante o el acudiente. Si algo está mal, toca «Cambiar».</p>
+                            <div id="stuFormProblems" class="sf-note err" style="display: none;"></div>
+                            <div id="stuReview" class="sf-review"></div>
+                            ${!isEdit ? `<div class="sf-note ok">💵 <b>La matrícula y el primer pago NO se escriben aquí.</b> Al guardar, el sistema te ofrece el paso siguiente:
+                                <b>Registrar el pago</b>, donde eliges el mes, el valor y cómo pagó.</div>` : ''}
+                        </section>
                     </div>
 
-                    <div class="stu-step" style="grid-column: 1 / -1; margin-top: 0.5rem; padding: 0.45rem 0.75rem; background: #eef2ff; border-left: 4px solid #4f46e5; border-radius: 4px; color: #312e81;">
-                        <strong>4 · Pago</strong> <span style="font-weight: 400; font-size: 0.85rem; color: #4338ca;">— cuánto paga al mes y qué día</span>
+                    <div class="sf-ask" id="stuCloseAsk">
+                        <span>¿Cerrar sin guardar? Se pierde lo que escribiste.</span>
+                        <button type="button" class="sf-btn small" onclick="document.getElementById('stuCloseAsk').style.display='none'">No, seguir aquí</button>
+                        <button type="button" class="sf-btn small danger" onclick="closeStudentFormModal()">Sí, cerrar sin guardar</button>
                     </div>
-
-                    <div class="form-group">
-                        <label>Tipo Pago</label>
-                        <select id="stuTipoPago" onchange="handleTipoPagoChange()" ${priceLocked ? 'disabled style="background:#f3f4f6;"' : ''}>
-                            <option value="MENSUAL" ${student?.tipoPago === 'MENSUAL' ? 'selected' : ''}>Mensual</option>
-                            <option value="SEMESTRAL" ${student?.tipoPago === 'SEMESTRAL' ? 'selected' : ''}>Semestral</option>
-                            <option value="POR_HORAS" ${student?.tipoPago === 'POR_HORAS' ? 'selected' : ''}>Por horas</option>
-                        </select>
-                    </div>
-
-                    <div class="form-group" id="valorMensualGroup" style="display: ${!student || student?.tipoPago !== 'POR_HORAS' ? 'block' : 'none'};">
-                        <label>Tipo de curso</label>
-                        <select id="stuCursoTipo" onchange="applyCursoTipo('1')" ${priceLocked ? 'disabled style="background:#f3f4f6;"' : ''}>
-                            <option value="">— Elegir tipo de curso (pone el precio oficial) —</option>
-                            ${getCursoTipoOptions(student?.cursoTipo)}
-                        </select>
-                        <label style="margin-top: 0.5rem;">Valor de la mensualidad ($) <small style="color:#6b7280; font-weight: 400;">— el valor ACORDADO con el estudiante</small></label>
-                        <input type="number" id="stuValor" value="${student?.valor || ''}" min="0" placeholder="Valor mensual" ${priceLocked ? 'readonly style="background:#f3f4f6;"' : ''}>
-                        ${priceLocked ? '<small style="color:#92400e;">Solo el Director puede cambiar el valor de un estudiante ya registrado.</small>' : ''}
-                        ${isEdit && !priceLocked && !window.isStudentMoneyAdmin() ? '<small style="color:#065f46;">🧪 Registro de prueba: puedes fijar el tipo de curso y el valor una sola vez. Después solo el Director podrá cambiarlos.</small>' : ''}
-                    </div>
-
-                    <div class="form-group" id="valorHoraGroup" style="display: ${student?.tipoPago === 'POR_HORAS' ? 'block' : 'none'};">
-                        <label>Valor / Hora ($)</label>
-                        <input type="number" id="stuValorHora" value="${student?.valorHora || ''}" min="0" placeholder="Valor por hora" step="0.01" ${priceLocked ? 'readonly style="background:#f3f4f6;"' : ''}>
-                    </div>
-
-                    <div class="form-group">
-                        <label>Día de pago (del 1 al 31)</label>
-                        <input type="number" id="stuDiaPago" value="${student?.diaPago || '1'}" min="1" max="31" ${priceLocked ? 'readonly style="background:#f3f4f6;"' : ''}>
-                        <small style="color: #6b7280; display: block; margin-top: 0.25rem;">Día del mes en que debe pagar la mensualidad; de aquí salen los recordatorios de cobro.${priceLocked ? ' Solo el Director lo puede cambiar.' : ''}</small>
-                    </div>
-
-                    <div class="form-group" id="segundoCursoGroup" style="display: ${!student || student?.tipoPago !== 'POR_HORAS' ? 'block' : 'none'}; border: 1px dashed #a78bfa; border-radius: 8px; padding: 0.75rem; background: #f5f3ff;">
-                        <label style="font-weight: 600;">➕ Segundo curso (opcional)</label>
-                        <small style="display: block; color: #6b7280; margin-bottom: 0.5rem;">
-                            Para estudiantes que toman dos cursos (ej: entre semana + sábados).
-                            La mensualidad total a facturar será la suma de los dos valores.
-                        </small>
-                        <label>Grupo segundo curso — toca la tarjeta</label>
-                        ${typeof trialsBoardHTML === 'function'
-                            ? trialsBoardHTML('stuGrupo2', student?.grupo2 || '', { allGroups: true, clearLabel: 'Sin segundo curso', legend: false })
-                            : `<select id="stuGrupo2"><option value="">Sin segundo curso</option>${getGrupos2Options(student?.grupo2)}</select>`}
-                        <label style="margin-top: 0.5rem;">Tipo de curso (segundo curso)</label>
-                        <select id="stuCursoTipo2" onchange="applyCursoTipo('2')" ${priceLocked ? 'disabled style="background:#f3f4f6;"' : ''}>
-                            <option value="">— Elegir tipo de curso —</option>
-                            ${getCursoTipoOptions(student?.cursoTipo2)}
-                        </select>
-                        <label style="margin-top: 0.5rem;">Valor mensualidad segundo curso ($)</label>
-                        <input type="number" id="stuValor2" value="${student?.valor2 || ''}" min="0" placeholder="0 = sin cobro adicional" ${priceLocked ? 'readonly style="background:#f3f4f6;"' : ''}>
-                        ${priceLocked ? '<small style="color:#92400e;">Solo el Director puede cambiar el valor del segundo curso.</small>' : ''}
-                    </div>
-
-                    ${!isEdit ? `
-                    <div class="form-group" style="grid-column: 1 / -1; background: #f0fdf4; border: 1px solid #86efac; border-radius: 8px; padding: 0.6rem 0.8rem; color: #166534; font-size: 0.9rem;">
-                        💵 <b>La matrícula y el primer pago NO se escriben aquí.</b> Al guardar, el sistema te ofrece el paso siguiente:
-                        <b>Registrar el pago</b>, donde eliges el mes, el valor y cómo pagó.
-                    </div>
-                    ` : ''}
-
-                    <div id="stuFormProblems" style="display: none; grid-column: 1 / -1; background: #fef2f2; border: 1px solid #f87171; border-radius: 8px; padding: 0.75rem 1rem; color: #991b1b; font-size: 0.92rem; line-height: 1.5;"></div>
-
-                    <div style="grid-column: 1/-1; display: flex; gap: 1rem; justify-content: flex-end;">
-                        <button type="button" onclick="closeStudentFormModal()" class="btn btn-secondary">
-                            Cancelar
-                        </button>
-                        <button type="submit" id="stuSubmitBtn" class="btn btn-primary">
-                            ${isEdit ? 'Actualizar' : 'Guardar'} Estudiante
-                        </button>
+                    <div class="sf-foot">
+                        <button type="button" class="sf-btn" id="stuPrevBtn" style="visibility: hidden;" onclick="stuGoStep('prev')">← Atrás</button>
+                        <span class="sp" id="stuStepHint">Paso 1 de ${STU_STEPS.length} · ${STU_STEPS[0]}</span>
+                        <button type="button" class="sf-btn next" id="stuNextBtn" onclick="stuGoStep('next')">Siguiente →</button>
+                        <button type="submit" class="sf-btn save" id="stuSubmitBtn" data-label="${isEdit ? '💾 Guardar cambios' : '✅ Guardar estudiante'}" style="${isEdit ? '' : 'display: none;'}">${isEdit ? '💾 Guardar cambios' : '✅ Guardar estudiante'}</button>
                     </div>
                 </form>
             </div>
         </div>
     `;
+}
+
+// ── El asistente: estado, avisos en vivo, cambio de pantalla y revisión final ────────────
+window._stuWizard = null;
+
+// Lo llama quien pinta el formulario (showStudentForm y Estudiantes unificado), ya con el
+// formulario en la página. studentId = null → matrícula nueva (guiada, pantalla por pantalla).
+window.initStudentFormWizard = function(studentId) {
+    const form = document.getElementById('studentForm');
+    if (!form) return;
+    window._stuWizard = { id: studentId || null, isEdit: !!studentId, step: 1, dirty: false };
+    window._stuDupAck = null;
+    form.addEventListener('input', stuOnFormEvent);
+    form.addEventListener('change', stuOnFormEvent);
+    form.addEventListener('keydown', (ev) => {
+        // Enter no guarda a medias: pasa a la pantalla siguiente
+        if (ev.key !== 'Enter' || ev.defaultPrevented) return;
+        const t = ev.target;
+        if (!t || (t.tagName !== 'INPUT' && t.tagName !== 'SELECT')) return;
+        if (t.type === 'checkbox') return;
+        ev.preventDefault();
+        if (window._stuWizard && window._stuWizard.step < STU_STEPS.length) window.stuGoStep('next');
+    });
+    stuRefresh();
+    window.stuShowStep(1);
+    if (!studentId) setTimeout(() => document.getElementById('stuNombre')?.focus(), 60);
+    // el horario y el libro del grupo llegan con las salas en vivo: repintar cuando carguen
+    try {
+        const pre = typeof window.trialsPreload === 'function' ? window.trialsPreload() : null;
+        if (pre && typeof pre.then === 'function') pre.then(() => { if (document.getElementById('studentForm') === form) stuRefresh(); }).catch(() => {});
+    } catch (_) {}
+};
+
+function stuOnFormEvent(ev) {
+    const w = window._stuWizard;
+    if (!w) return;
+    w.dirty = true;
+    const t = ev.target;
+    if (t && t.id === 'stuTipoDoc' && ev.type === 'change') t.dataset.touched = '1';
+    if (t && t.id === 'stuDupOk' && !t.checked) window._stuDupAck = null;
+    const field = t && t.closest ? t.closest('.sf-field') : null;
+    if (field) field.classList.remove('bad');
+    stuRefresh();
+    // con una lista roja en pantalla, se va acortando sola a medida que corrige
+    if (w.issueScope) {
+        const left = stuCurrentIssues().filter(x => x.step <= w.issueScope);
+        stuPaintIssues(left, w.issueScope);
+        stuPaintStepper();
+    }
+    if (w.step === STU_STEPS.length) stuBuildReview();
+    // recién elegido el grupo, bajar a la fecha de la primera clase (lo que sigue)
+    if (t && t.id === 'stuGrupo' && ev.type === 'change' && t.value && !document.getElementById('stuFechaInicio')?.value) {
+        document.getElementById('stuFechaBox')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+}
+
+// Avisos en vivo junto a cada campo: se repintan con cada tecla o cambio.
+function stuRefresh() {
+    const w = window._stuWizard;
+    if (!w || !document.getElementById('studentForm')) return;
+    const $ = (id) => document.getElementById(id);
+    const set = (id, html, cls) => { const el = $(id); if (!el) return; el.innerHTML = html; if (cls !== undefined) el.className = cls; };
+
+    // edad → mayor o menor de edad, tipo de documento y aviso del acudiente
+    const edad = parseInt($('stuEdad')?.value, 10);
+    const hasAge = edad >= 3 && edad <= 100;
+    const minor = hasAge && edad < 18;
+    // en una matrícula nueva el tipo de documento se pone solo según la edad (se puede cambiar)
+    const tipoDoc = $('stuTipoDoc');
+    const autoDoc = hasAge && !w.isEdit && tipoDoc && tipoDoc.dataset.touched !== '1';
+    if (autoDoc) tipoDoc.value = minor ? 'T.I' : 'C.C';
+    const docNote = autoDoc ? ` Se puso «${minor ? 'T.I' : 'C.C'}» como documento; cámbialo si tiene otro.` : '';
+    set('stuEdadHint', !hasAge ? 'La edad sirve para saber si necesita acudiente y qué documento tiene.'
+        : minor ? `${edad} años: es menor de edad.${docNote} En el paso 2 se pide el acudiente.`
+        : `${edad} años: es mayor de edad.${docNote}`, 'sf-hint' + (minor ? ' warn' : hasAge ? ' ok' : ''));
+    set('stuAcuNote', !hasAge ? 'Todavía no has escrito la edad (paso 1). Si es menor de edad, el nombre del acudiente es obligatorio.'
+        : minor ? `Tiene <b>${edad} años</b>: es menor de edad. Escribe el <b>nombre del acudiente</b> (obligatorio).`
+        : `Tiene <b>${edad} años</b>: es mayor de edad y <b>no necesita acudiente</b>. Deja esto vacío y toca «Siguiente»; llénalo solo si otra persona responde por él.`,
+        'sf-note ' + (!hasAge ? 'info' : minor ? 'warn' : 'ok'));
+    set('stuAcuReq', minor ? '* obligatorio' : '(opcional)');
+
+    // celular
+    const tel = String($('stuTelefono')?.value || '');
+    const best = tel.split(/[\/,;]/).map(x => x.replace(/\D/g, '')).reduce((a, b) => Math.max(a, b.length), 0);
+    set('stuTelHint', !tel.trim() ? '10 números. Si da dos celulares, sepáralos con una raya: /'
+        : best >= 10 ? '✓ Número completo.' : `Llevas ${best} de 10 números.`, 'sf-hint' + (tel.trim() && best >= 10 ? ' ok' : ''));
+
+    // valores: se muestran con puntos para ver de una si falta o sobra un cero
+    const odd = (n) => n > 0 && (n < 30000 || n > 1500000);
+    const valor = Number($('stuValor')?.value) || 0, valor2 = Number($('stuValor2')?.value) || 0, valorHora = Number($('stuValorHora')?.value) || 0;
+    set('stuValorHint', valor > 0 ? `= <b>${stuMoney(valor)}</b> al mes${odd(valor) ? ' · ⚠️ ¿seguro? Revisa los ceros.' : ''}`
+        : 'Elige el tipo de curso (pone el precio oficial) o escribe el valor acordado.', 'sf-hint' + (odd(valor) ? ' warn' : ''));
+    set('stuValorHoraHint', valorHora > 0 ? `= <b>${stuMoney(valorHora)}</b> por hora` : '');
+    set('stuValor2Hint', valor2 > 0 ? `= ${stuMoney(valor2)} · Mensualidad total: ${stuMoney(valor)} + ${stuMoney(valor2)} = <b>${stuMoney(valor + valor2)}</b>` : '');
+    const dia = parseInt($('stuDiaPago')?.value, 10);
+    set('stuDiaHint', (dia >= 1 && dia <= 31 ? `Paga el día <b>${dia}</b> de cada mes. ` : '') + 'De aquí salen los recordatorios de cobro.');
+    const prueba = $('stuPruebaNote');
+    if (prueba) prueba.style.display = $('stuModalidad')?.value === 'Prueba' ? 'block' : 'none';
+
+    // segundo curso: cerrado por defecto; si tiene datos, el botón lo dice
+    const body = $('stuSecondBody'), toggle = $('stuSecondToggle');
+    if (body && toggle) {
+        const open = body.style.display !== 'none';
+        const g2 = stuGroupInfo($('stuGrupo2')?.value);
+        const has = !!g2 || valor2 > 0;
+        toggle.textContent = open ? '➖ Ocultar el segundo curso'
+            : has ? `👁 Ver el segundo curso (${[g2 ? 'G' + g2.gid : '', valor2 > 0 ? stuMoney(valor2) : ''].filter(Boolean).join(' · ')})`
+            : '➕ Agregar un segundo curso (poco común)';
+    }
+
+    // grupo elegido y fecha de la primera clase
+    const info = stuGroupInfo($('stuGrupo')?.value);
+    set('stuGrupoPicked', info ? `✅ Grupo elegido: <b>${stuEsc(info.label)}</b>`
+        : 'Todavía sin grupo. Toca una tarjeta para elegirlo (también puedes guardar sin grupo y asignarlo después).', 'sf-picked' + (info ? ' on' : ''));
+    stuRenderDateBtns();
+    // el grupo queda arriba, fuera de la vista: decir de qué grupo son estas fechas
+    set('stuFechaFor', info && info.dow.length
+        ? `— fechas del grupo <b>G${stuEsc(info.gid)}</b> (clase ${info.dow.map(n => STU_DOW_SHORT[n]).join(' · ')}); toca una o escribe otra`
+        : '— toca una fecha o escribe otra');
+    set('stuFechaInfo', stuDateInfoHTML());
+    stuSyncChoices();
+}
+
+window.stuToggleSecond = function() {
+    const body = document.getElementById('stuSecondBody');
+    if (!body) return;
+    body.style.display = body.style.display === 'none' ? 'block' : 'none';
+    stuRefresh();
+};
+
+// ✖ Cerrar: si ya escribió algo, pregunta antes de perderlo.
+window.stuAskClose = function() {
+    const w = window._stuWizard, bar = document.getElementById('stuCloseAsk');
+    if (!w || !w.dirty || !bar) { closeStudentFormModal(); return; }
+    bar.style.display = 'flex';
+};
+
+function stuCurrentIssues() {
+    const w = window._stuWizard;
+    const r = window.readStudentForm(w ? w.id : null);
+    return window.studentFormIssues(r.data, r.existing, r.moneyLocked);
+}
+
+// Pinta los problemas: lista arriba de cada pantalla, campo en rojo, número del paso en rojo
+// y la lista completa (con enlace a cada paso) en la pantalla de revisión.
+function stuPaintIssues(issues, scope) {
+    const form = document.getElementById('studentForm');
+    if (!form) return;
+    // en el orden en que los campos aparecen en pantalla
+    const order = Array.from(form.querySelectorAll('[id]')).map(el => el.id);
+    const pos = (x) => { const i = order.indexOf(x.field); return i < 0 ? 1e6 : i; };
+    issues = (issues || []).slice().sort((a, b) => a.step - b.step || pos(a) - pos(b));
+    if (window._stuWizard) window._stuWizard.issueScope = issues.length ? (scope || STU_STEPS.length - 1) : 0;
+    form.querySelectorAll('.sf-field.bad').forEach(el => el.classList.remove('bad'));
+    form.querySelectorAll('.sf-stepbtn.bad').forEach(el => el.classList.remove('bad'));
+    for (let k = 1; k < STU_STEPS.length; k++) {
+        const box = document.getElementById('stuStepBox' + k);
+        const mine = issues.filter(x => x.step === k);
+        if (box) {
+            box.style.display = mine.length ? 'block' : 'none';
+            box.innerHTML = mine.length ? `<b>✋ Para seguir, corrige esto:</b><ul>${mine.map(x => `<li>${x.html}${x.extra || ''}</li>`).join('')}</ul>` : '';
+        }
+        if (mine.length) form.querySelector(`.sf-stepbtn[data-step="${k}"]`)?.classList.add('bad');
+    }
+    issues.forEach(x => { if (x.field) document.getElementById(x.field)?.closest('.sf-field')?.classList.add('bad'); });
+    const all = document.getElementById('stuFormProblems');
+    if (all) {
+        all.style.display = issues.length ? 'block' : 'none';
+        all.innerHTML = issues.length ? `<b>✋ Antes de guardar, corrige esto:</b><ul>${issues.map(x =>
+            `<li>${x.html} <button type="button" class="sf-link" onclick="stuShowStep(${x.step})">Ir al paso ${x.step} →</button></li>`).join('')}</ul>` : '';
+    }
+}
+
+// La usa saveStudentForm cuando la revisión encuentra algo: lo pinta y lleva a esa pantalla.
+window.showStudentFormIssues = function(issues) {
+    issues = issues || [];
+    stuPaintIssues(issues);
+    const w = window._stuWizard;
+    if (!w || !issues.length) return;
+    if (w.step !== STU_STEPS.length) window.stuShowStep(Math.min(...issues.map(x => x.step)), true);
+    else document.getElementById('stuFormBody')?.scrollTo({ top: 0, behavior: 'smooth' });
+};
+
+// Números de arriba: el paso actual, los ya pasados (✓) y los que tienen algo por corregir.
+function stuPaintStepper() {
+    const w = window._stuWizard;
+    if (!w) return;
+    document.querySelectorAll('#studentForm .sf-stepbtn').forEach(b => {
+        const k = Number(b.dataset.step);
+        const done = !w.isEdit && k < w.step && !b.classList.contains('bad');
+        b.classList.toggle('cur', k === w.step);
+        b.classList.toggle('done', done);
+        const num = b.querySelector('.n');
+        if (num) num.textContent = done ? '✓' : String(k);
+    });
+}
+
+// Muestra una pantalla. keepIssues = true deja los avisos rojos que ya están pintados.
+window.stuShowStep = function(n, keepIssues) {
+    const w = window._stuWizard;
+    if (!w) return;
+    const total = STU_STEPS.length;
+    n = Math.max(1, Math.min(total, Number(n) || 1));
+    w.step = n;
+    const last = n === total;
+    if (last && !keepIssues) stuPaintIssues(stuCurrentIssues());
+    document.querySelectorAll('#studentForm .sf-panel').forEach(p => p.classList.toggle('cur', Number(p.dataset.step) === n));
+    stuPaintStepper();
+    const $ = (id) => document.getElementById(id);
+    if ($('stuPrevBtn')) $('stuPrevBtn').style.visibility = n === 1 ? 'hidden' : 'visible';
+    if ($('stuNextBtn')) { $('stuNextBtn').style.display = last ? 'none' : ''; $('stuNextBtn').textContent = n === total - 1 ? 'Revisar →' : 'Siguiente →'; }
+    if ($('stuSubmitBtn')) $('stuSubmitBtn').style.display = (last || w.isEdit) ? '' : 'none';
+    if ($('stuStepHint')) $('stuStepHint').textContent = `Paso ${n} de ${total} · ${STU_STEPS[n - 1]}`;
+    if ($('stuCloseAsk')) $('stuCloseAsk').style.display = 'none';
+    if (last) stuBuildReview();
+    if ($('stuFormBody')) $('stuFormBody').scrollTop = 0;
+};
+
+// Botones «Siguiente», «Atrás» y los números de arriba. En una matrícula nueva no se avanza
+// con algo pendiente en las pantallas anteriores; al editar una ficha se pasa libremente
+// (la revisión completa corre al guardar).
+window.stuGoStep = function(target) {
+    const w = window._stuWizard;
+    if (!w) return;
+    const total = STU_STEPS.length;
+    let n = target === 'next' ? w.step + 1 : target === 'prev' ? w.step - 1 : Number(target);
+    n = Math.max(1, Math.min(total, n || 1));
+    if (n > w.step && !w.isEdit) {
+        const issues = stuCurrentIssues().filter(x => x.step < n);
+        stuPaintIssues(issues, n - 1);
+        if (issues.length) {
+            window.stuShowStep(Math.min(...issues.map(x => x.step)), true);
+            window.showNotification('✋ Falta algo en este paso: mira lo marcado en rojo', 'warning');
+            return;
+        }
+    }
+    window.stuShowStep(n);
+};
+
+// Pantalla 5: todo lo escrito, en cuatro tarjetas, cada una con su botón «Cambiar».
+function stuBuildReview() {
+    const box = document.getElementById('stuReview'), w = window._stuWizard;
+    if (!box || !w) return;
+    const d = window.readStudentForm(w.id).data;
+    const row = (k, v) => `<dt>${k}</dt><dd${v ? '' : ' class="empty"'}>${v ? stuEsc(v) : '—'}</dd>`;
+    const card = (step, title, rows) => `<div class="sf-rcard"><h4><span>${step} · ${title}</span>
+        <button type="button" class="sf-link" onclick="stuShowStep(${step})">✏️ Cambiar</button></h4><dl>${rows.join('')}</dl></div>`;
+    const optText = (id) => {
+        const s = document.getElementById(id);
+        const o = s && s.options ? s.options[s.selectedIndex] : null;
+        return o && o.value ? String(o.textContent || '').trim() : '';
+    };
+    const edad = parseInt(d.edad, 10);
+    const g1 = stuGroupInfo(d.grupo), g2 = stuGroupInfo(d.grupo2);
+    const valor = Number(d.valor) || 0, valor2 = Number(d.valor2) || 0, valorHora = Number(d.valorHora) || 0;
+    const tipoPago = { MENSUAL: 'Mensual', SEMESTRAL: 'Semestral', POR_HORAS: 'Por horas' }[d.tipoPago] || d.tipoPago || '';
+    const colegio = d.colegio && window.ColegioPicker && typeof window.ColegioPicker.label === 'function' ? window.ColegioPicker.label(d.colegio) : '';
+    const modalidad = [optText('stuModalidad').replace('🧪 ', ''), d.modalidadDetalle].filter(Boolean).join(' · ');
+    const pago = [row('Forma de pago', tipoPago)];
+    if (d.tipoPago === 'POR_HORAS') {
+        pago.push(row('Valor por hora', valorHora > 0 ? stuMoney(valorHora) : ''));
+    } else {
+        pago.push(row('Tipo de curso', optText('stuCursoTipo')));
+        pago.push(row('Mensualidad', valor > 0 ? `${stuMoney(valor)} al mes` : ''));
+    }
+    pago.push(row('Día de pago', d.diaPago ? `Día ${d.diaPago} de cada mes` : ''));
+    if (g2 || valor2 > 0) {
+        pago.push(row('Segundo curso', [g2 ? g2.label : 'sin grupo', valor2 > 0 ? stuMoney(valor2) : 'sin cobro adicional'].join(' · ')));
+        if (d.tipoPago !== 'POR_HORAS' && valor2 > 0) pago.push(row('Total al mes', stuMoney(valor + valor2)));
+    }
+    box.innerHTML = [
+        card(1, 'Estudiante', [
+            row('Nombre', d.nombre),
+            row('Documento', String(d.numDoc || '').trim() ? `${d.tipoDoc || ''} ${d.numDoc}`.trim() : ''),
+            row('Edad', edad >= 0 ? `${edad} años (${edad < 18 ? 'menor de edad' : 'mayor de edad'})` : ''),
+            row('Celular', d.telefono),
+            row('Correo', d.correo),
+            row('Foto', d.photoUrl ? 'Sí' : '')
+        ]),
+        card(2, 'Acudiente y colegio', [
+            row('Acudiente', d.acudiente),
+            row('Documento', String(d.docAcudiente || '').trim() ? `${d.tipoDocAcudiente || ''} ${d.docAcudiente}`.trim() : ''),
+            row('Colegio', colegio)
+        ]),
+        card(3, 'Clase', [
+            row('Curso', d.idioma),
+            row('Modalidad', modalidad),
+            row('Grupo', g1 ? g1.label : ''),
+            row('Primera clase', /^\d{4}-\d{2}-\d{2}$/.test(String(d.fechaInicio || '')) ? stuLongDate(d.fechaInicio, true) : '')
+        ]),
+        card(4, 'Pago', pago)
+    ].join('');
 }
 
 // ============================================
@@ -1176,6 +1736,7 @@ window.showStudentForm = async function(studentId = null) {
     // Append modal to container
     const container = document.getElementById('studentsContainer');
     container.insertAdjacentHTML('beforeend', renderStudentForm(student));
+    window.initStudentFormWizard(studentId); // asistente por pasos (2 Dic 2026)
 
     document.getElementById('studentForm').onsubmit = async (e) => {
         e.preventDefault();
@@ -1189,7 +1750,7 @@ window.showStudentForm = async function(studentId = null) {
             if (saved && saved.enrolled) window.showEnrollNextStep(saved.student);
         } catch (err) {
             submitBtn.disabled = false;
-            submitBtn.textContent = studentId ? 'Actualizar Estudiante' : 'Guardar Estudiante';
+            submitBtn.textContent = submitBtn.dataset.label || (studentId ? 'Guardar cambios' : 'Guardar estudiante');
         }
     };
 };
@@ -1787,13 +2348,15 @@ function updatePhotoPreview(photoData) {
     // Show remove button if not already visible
     const photoSection = preview?.closest('.form-group');
     if (photoSection && !photoSection.querySelector('.remove-photo-btn')) {
-        const buttonsDiv = photoSection.querySelector('div[style*="display: flex"]');
+        // the buttons row, never the round preview (it is a flex box too: the 🗑️ button used
+        // to land inside the circle, hidden behind the photo)
+        const buttonsDiv = Array.from(photoSection.querySelectorAll('div[style*="display: flex"]')).find(el => el !== preview);
         if (buttonsDiv) {
             const removeBtn = document.createElement('button');
             removeBtn.type = 'button';
             removeBtn.className = 'remove-photo-btn';
             removeBtn.onclick = removeStudentPhoto;
-            removeBtn.style.cssText = 'padding: 0.5rem 1rem; background: #ef4444; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.85rem;';
+            removeBtn.style.cssText = 'background: #ef4444;';
             removeBtn.innerHTML = '🗑️ Quitar';
             buttonsDiv.appendChild(removeBtn);
         }
@@ -1881,72 +2444,83 @@ function formatDateTime(dateStr) {
 // SECTION 8: FORM SAVE FUNCTION
 // ============================================
 
+// Lee el formulario tal como está en pantalla. La usan el asistente (revisar cada pantalla,
+// armar el resumen) y saveStudentForm, para que los dos vean exactamente lo mismo.
+window.readStudentForm = function(studentId) {
+    const val = (id) => { const el = document.getElementById(id); return el ? el.value : ''; };
+    const tipoPago = val('stuTipoPago');
+    const existing = studentId ? (window.StudentManager.students.get(studentId) || null) : null;
+    // Money fields are frozen for staff on a registered student (database rules compare
+    // with ===): carry the stored values through untouched, whatever their type, so an
+    // edit of the phone or the group is never rejected because of them (2 Dic 2026).
+    const moneyLocked = !!existing && !window.isStudentMoneyAdmin() && !window.isTrialRecord(existing);
+
+    // valor2 (second course) is director-gated like valor: staff edits must
+    // carry the stored value through unchanged or the database rules
+    // reject the whole update (null stays null, not 0).
+    let valor2;
+    if (moneyLocked || tipoPago === 'POR_HORAS') {
+        valor2 = existing && existing.valor2 !== undefined ? existing.valor2 : null;
+    } else {
+        valor2 = parseInt(val('stuValor2')) || 0;
+    }
+
+    const data = {
+        id: studentId,
+        nombre: val('stuNombre'),
+        tipoDoc: val('stuTipoDoc'),
+        numDoc: val('stuNumDoc'),
+        edad: val('stuEdad'),
+        telefono: val('stuTelefono'),
+        correo: val('stuCorreo'),
+        acudiente: val('stuAcudiente'),
+        docAcudiente: val('stuDocAcudiente'),
+        fechaInicio: val('stuFechaInicio'),
+        grupo: val('stuGrupo'),
+        grupo2: val('stuGrupo2'),
+        valor2: valor2,
+        cursoTipo: val('stuCursoTipo'),
+        cursoTipo2: val('stuCursoTipo2'),
+        idioma: val('stuIdioma') || 'Inglés', // 🌎 curso: Inglés · Español · Francés (26 Nov 2026)
+        modalidad: val('stuModalidad'),
+        modalidadDetalle: val('stuModalidadDetalle'),
+        tipoPago: tipoPago,
+        valor: tipoPago === 'POR_HORAS' ? 0 : (parseInt(val('stuValor')) || 0),
+        valorHora: tipoPago === 'POR_HORAS' ? (parseFloat(val('stuValorHora')) || 0) : 0,
+        diaPago: parseInt(val('stuDiaPago')) || 1,
+        photoUrl: val('stuPhotoUrl')
+    };
+    // El tipo de documento del acudiente estaba en el formulario pero nunca se guardaba
+    // (2 Dic 2026). Solo se escribe si se eligió o si la ficha ya lo tenía.
+    const tipoDocAcu = val('stuTipoDocAcudiente');
+    if (tipoDocAcu || (existing && existing.tipoDocAcudiente !== undefined)) data.tipoDocAcudiente = tipoDocAcu;
+    // 🏫 null clears it (optional field); skipped if the picker script didn't load
+    if (window.ColegioPicker) data.colegio = window.ColegioPicker.read('stu');
+
+    if (moneyLocked) {
+        for (const k of ['valor', 'valorHora', 'diaPago', 'tipoPago']) {
+            if (existing[k] === undefined) delete data[k];
+            else data[k] = existing[k];
+        }
+    }
+    return { data, existing, moneyLocked };
+};
+
 async function saveStudentForm(studentId) {
     try {
-        const tipoPago = document.getElementById('stuTipoPago').value;
-        const newGrupo = document.getElementById('stuGrupo').value;
-        const newGrupo2 = document.getElementById('stuGrupo2')?.value || '';
+        const { data: studentData, existing: existingStudent, moneyLocked } = window.readStudentForm(studentId);
+        const newGrupo = studentData.grupo;
+        const newGrupo2 = studentData.grupo2;
 
-        // Get old grupo value if editing
-        const existingStudent = studentId ? window.StudentManager.students.get(studentId) : null;
+        // Old grupo values if editing
         const oldGrupo = existingStudent?.grupo || '';
         const oldGrupo2 = existingStudent?.grupo2 || '';
 
-        // valor2 (second course) is director-gated like valor: staff edits must
-        // carry the stored value through unchanged or the database rules
-        // reject the whole update (null stays null, not 0).
-        let valor2;
-        if (studentId && !window.isStudentMoneyAdmin() && !window.isTrialRecord(existingStudent)) {
-            valor2 = existingStudent?.valor2 !== undefined ? existingStudent.valor2 : null;
-        } else if (tipoPago === 'POR_HORAS') {
-            valor2 = existingStudent?.valor2 !== undefined ? existingStudent.valor2 : null;
-        } else {
-            valor2 = parseInt(document.getElementById('stuValor2')?.value) || 0;
-        }
-
-        const studentData = {
-            id: studentId,
-            nombre: document.getElementById('stuNombre').value,
-            tipoDoc: document.getElementById('stuTipoDoc').value,
-            numDoc: document.getElementById('stuNumDoc').value,
-            edad: document.getElementById('stuEdad').value,
-            telefono: document.getElementById('stuTelefono').value,
-            correo: document.getElementById('stuCorreo').value,
-            acudiente: document.getElementById('stuAcudiente').value,
-            docAcudiente: document.getElementById('stuDocAcudiente').value,
-            fechaInicio: document.getElementById('stuFechaInicio').value,
-            grupo: newGrupo,
-            grupo2: newGrupo2,
-            valor2: valor2,
-            cursoTipo: document.getElementById('stuCursoTipo')?.value || '',
-            cursoTipo2: document.getElementById('stuCursoTipo2')?.value || '',
-            idioma: document.getElementById('stuIdioma')?.value || 'Inglés', // 🌎 curso: Inglés · Español · Francés (26 Nov 2026)
-            modalidad: document.getElementById('stuModalidad').value,
-            modalidadDetalle: document.getElementById('stuModalidadDetalle').value,
-            tipoPago: tipoPago,
-            valor: tipoPago === 'POR_HORAS' ? 0 : (parseInt(document.getElementById('stuValor').value) || 0),
-            valorHora: tipoPago === 'POR_HORAS' ? (parseFloat(document.getElementById('stuValorHora').value) || 0) : 0,
-            diaPago: parseInt(document.getElementById('stuDiaPago').value) || 1,
-            photoUrl: document.getElementById('stuPhotoUrl')?.value || ''
-        };
-        // 🏫 null clears it (optional field); skipped if the picker script didn't load
-        if (window.ColegioPicker) studentData.colegio = window.ColegioPicker.read('stu');
-
-        // Money fields are frozen for staff on a registered student (database rules compare
-        // with ===): carry the stored values through untouched, whatever their type, so an
-        // edit of the phone or the group is never rejected because of them (2 Dic 2026).
-        const moneyLocked = !!studentId && !window.isStudentMoneyAdmin() && !window.isTrialRecord(existingStudent);
-        if (moneyLocked) {
-            for (const k of ['valor', 'valorHora', 'diaPago', 'tipoPago']) {
-                if (existingStudent[k] === undefined) delete studentData[k];
-                else studentData[k] = existingStudent[k];
-            }
-        }
-
-        // ✋ Check the form before writing anything; the list is shown inside the form.
-        const problems = window.studentFormProblems(studentData, existingStudent, moneyLocked);
-        window.showStudentFormProblems(problems);
-        if (problems.length > 0) {
+        // ✋ Check the form before writing anything; what is wrong is shown inside the form,
+        // on the screen where it has to be fixed.
+        const issues = window.studentFormIssues(studentData, existingStudent, moneyLocked);
+        window.showStudentFormIssues(issues);
+        if (issues.length > 0) {
             const stop = new Error('student-form-validation');
             stop.isValidation = true;
             throw stop;
@@ -2051,7 +2625,7 @@ async function saveStudentForm(studentId) {
         return { student: savedStudent, isNew: !studentId, enrolled };
     } catch (error) {
         if (error && error.isValidation) {
-            window.showNotification('✋ Faltan datos: revisa la lista en rojo al final del formulario', 'warning');
+            window.showNotification('✋ Falta algo: mira lo marcado en rojo en el formulario', 'warning');
         } else {
             console.error('❌ Error saving student:', error);
             const denied = /PERMISSION_DENIED|permission_denied/i.test(String((error && (error.code || error.message)) || ''));
@@ -2065,49 +2639,61 @@ async function saveStudentForm(studentId) {
 }
 
 // ── Revisión del formulario de matrícula (2 Dic 2026) ────────────────────────────────────
-// Devuelve la lista de problemas en palabras sencillas; vacía = se puede guardar. `d` son
-// los datos leídos del formulario, `existing` la ficha guardada (null si es nueva).
-window.studentFormProblems = function(d, existing, moneyLocked) {
+// Devuelve lo que falta, en palabras sencillas; lista vacía = se puede guardar. `d` son los
+// datos leídos del formulario, `existing` la ficha guardada (null si es nueva). Cada problema
+// dice en qué pantalla del asistente se corrige (step 1–4) y qué campo marcar en rojo:
+//   { step, field, html, extra }   — extra = la casilla «es otra persona» del aviso de duplicado
+window.studentFormIssues = function(d, existing, moneyLocked) {
     const p = [];
+    const add = (step, field, html, extra) => p.push({ step, field, html, extra: extra || '' });
     const digits = (v) => String(v == null ? '' : v).replace(/\D/g, '');
-    const norm = (v) => String(v == null ? '' : v).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const norm = (v) => String(v == null ? '' : v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
     const isNew = !existing;
     const enrolling = isNew || (existing && existing.modalidad === 'Prueba' && d.modalidad !== 'Prueba');
     const admin = window.isStudentMoneyAdmin();
 
-    // name and phone are only re-checked on an existing ficha when they were changed, so an
-    // old record with a short phone can still be edited (group, notes…) without being blocked
+    // name, document, phone and e-mail are only re-checked on an existing ficha when they were
+    // changed, so an old record with a short phone can still be edited (group, notes…)
     const nameTouched = enrolling || norm(existing.nombre) !== norm(d.nombre);
     const phoneTouched = enrolling || String(existing.telefono || '') !== String(d.telefono || '');
-    if (nameTouched && norm(d.nombre).split(' ').filter(Boolean).length < 2) p.push('<b>Nombre:</b> escribe nombre y apellido.');
+    if (nameTouched && norm(d.nombre).split(' ').filter(Boolean).length < 2) add(1, 'stuNombre', '<b>Nombre:</b> escribe nombre y apellido.');
     const doc = digits(d.numDoc);
-    if (enrolling && doc.length < 5) p.push('<b>Número de documento:</b> escribe el número completo.');
+    const docChanged = isNew || digits(existing.numDoc) !== doc;
+    if ((enrolling || docChanged) && doc.length < 5) add(1, 'stuNumDoc', '<b>Número de documento:</b> escribe el número completo.');
     const phones = String(d.telefono || '').split(/[\/,;]/).map(digits).filter(Boolean);
-    if (phoneTouched && !phones.some(x => x.length >= 10)) p.push('<b>Teléfono:</b> debe tener 10 números (celular). Si es de otro país, escríbelo con el indicativo.');
+    if (phoneTouched && !phones.some(x => x.length >= 10)) add(1, 'stuTelefono', '<b>Celular:</b> debe tener 10 números. Si es de otro país, escríbelo con el indicativo.');
+    const mail = String(d.correo || '').trim();
+    const mailTouched = enrolling || String(existing.correo || '').trim() !== mail;
+    if (mail && mailTouched && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) add(1, 'stuCorreo', '<b>Correo:</b> está mal escrito (ejemplo: nombre@gmail.com). Corrígelo o déjalo vacío.');
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.fechaInicio || ''))) p.push('<b>Fecha de inicio:</b> elige el día de la primera clase.');
     if (enrolling) {
         const edad = parseInt(d.edad, 10);
-        if (!(edad >= 3 && edad <= 100)) p.push('<b>Edad:</b> escríbela (sirve para saber si necesita acudiente).');
-        else if (edad < 18 && norm(d.acudiente).length < 3) p.push('<b>Acudiente:</b> es menor de edad; escribe el nombre del acudiente.');
-        if (!d.modalidad) p.push('<b>Modalidad:</b> elige una (Presencial, Online…).');
+        if (!(edad >= 3 && edad <= 100)) add(1, 'stuEdad', '<b>Edad:</b> escríbela (sirve para saber si necesita acudiente).');
+        else if (edad < 18 && norm(d.acudiente).length < 3) add(2, 'stuAcudiente', '<b>Acudiente:</b> es menor de edad; escribe el nombre del acudiente.');
+        if (!d.modalidad) add(3, 'stuModalidad', '<b>Modalidad:</b> elige una (Presencial, Online…).');
     }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.fechaInicio || ''))) add(3, 'stuFechaInicio', '<b>Primera clase:</b> elige el día en que empieza.');
     if (d.modalidad === 'Prueba' && !moneyLocked && (Number(d.valor) > 0 || d.cursoTipo)) {
-        p.push('Pusiste <b>valor de mensualidad</b> pero la modalidad sigue en <b>🧪 Prueba</b>. Para matricularlo cambia la modalidad a Presencial u Online (si sigue en prueba, borra el valor y el tipo de curso).');
+        add(4, 'stuValor', 'Pusiste <b>valor de mensualidad</b> pero la modalidad sigue en <b>🧪 Prueba</b>. Para matricularlo cambia la modalidad a Presencial u Online (si sigue en prueba, borra el valor y el tipo de curso).');
     }
     if (!moneyLocked && !admin && (d.modalidad === 'Presencial' || d.modalidad === 'Online')) {
         if (d.tipoPago === 'POR_HORAS') {
-            if (!(Number(d.valorHora) > 0)) p.push('<b>Valor por hora:</b> falta.');
+            if (!(Number(d.valorHora) > 0)) add(4, 'stuValorHora', '<b>Valor por hora:</b> falta.');
         } else if (!(Number(d.valor) > 0)) {
-            p.push('<b>Valor de la mensualidad:</b> falta. Elige el tipo de curso o escribe el valor acordado.');
+            add(4, 'stuValor', '<b>Valor de la mensualidad:</b> falta. Elige el tipo de curso o escribe el valor acordado.');
         }
     }
-    if (!moneyLocked && !(Number(d.diaPago) >= 1 && Number(d.diaPago) <= 31)) p.push('<b>Día de pago:</b> debe ser un número del 1 al 31.');
+    if (!moneyLocked && !(Number(d.diaPago) >= 1 && Number(d.diaPago) <= 31)) add(4, 'stuDiaPago', '<b>Día de pago:</b> debe ser un número del 1 al 31.');
 
     // ¿Ya existe? Mismo documento o mismo nombre en otra ficha (11 duplicados en marzo de 2026).
-    const docChanged = isNew || digits(existing.numDoc) !== doc;
+    // La casilla «es otra persona» vale mientras no cambien el nombre ni el documento: el
+    // asistente vuelve a revisar al pasar de pantalla y la casilla ya no está en la página.
     const nameChanged = isNew || norm(existing.nombre) !== norm(d.nombre);
-    if ((docChanged || nameChanged) && window.StudentManager?.students && !document.getElementById('stuDupOk')?.checked) {
+    const dupKey = doc + '|' + norm(d.nombre);
+    const dupBox = document.getElementById('stuDupOk');
+    if (dupBox && dupBox.checked) window._stuDupAck = dupKey;
+    const dupOk = dupBox ? !!dupBox.checked : window._stuDupAck === dupKey;
+    if ((docChanged || nameChanged) && window.StudentManager?.students && !dupOk) {
         const twins = Array.from(window.StudentManager.students.values()).filter(o => o && o.id !== (existing && existing.id) && (
             (docChanged && doc.length >= 5 && digits(o.numDoc) === doc) ||
             (nameChanged && norm(o.nombre) && norm(o.nombre) === norm(d.nombre))));
@@ -2115,8 +2701,9 @@ window.studentFormProblems = function(d, existing, moneyLocked) {
             const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
             const list = twins.slice(0, 3).map(o =>
                 `<b>${esc(o.nombre)}</b> (${o.status === 'inactive' ? 'inactivo' : 'activo'}${o.grupo ? ', grupo ' + esc(o.grupo) : ''}, doc. ${esc(o.numDoc || '—')})`).join('; ');
-            p.push(`<b>Puede que ya exista:</b> ${list}. Si es la misma persona NO crees otra ficha: cierra y abre la que ya existe.
-                <label style="display: block; margin-top: 0.35rem; font-weight: 600; cursor: pointer;">
+            add(1, twins.some(o => doc.length >= 5 && digits(o.numDoc) === doc) ? 'stuNumDoc' : 'stuNombre',
+                `<b>Puede que ya exista:</b> ${list}. Si es la misma persona NO crees otra ficha: cierra y abre la que ya existe.`,
+                `<label style="display: block; margin-top: 0.35rem; font-weight: 600; cursor: pointer;">
                     <input type="checkbox" id="stuDupOk"> Es OTRA persona (por ejemplo un hermano con el documento del acudiente): guardar de todos modos
                 </label>`);
         }
@@ -2124,15 +2711,9 @@ window.studentFormProblems = function(d, existing, moneyLocked) {
     return p;
 };
 
-// Pinta (o esconde) la lista de problemas dentro del formulario y la deja a la vista.
-window.showStudentFormProblems = function(problems) {
-    const box = document.getElementById('stuFormProblems');
-    if (!box) return;
-    if (!problems || problems.length === 0) { box.style.display = 'none'; box.innerHTML = ''; return; }
-    box.innerHTML = `<b>✋ Antes de guardar, corrige esto:</b>
-        <ul style="margin: 0.35rem 0 0 1.1rem; padding: 0;">${problems.map(x => `<li style="margin-bottom: 0.25rem;">${x}</li>`).join('')}</ul>`;
-    box.style.display = 'block';
-    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+// La misma revisión como lista de textos (la forma de antes; la usan las pruebas).
+window.studentFormProblems = function(d, existing, moneyLocked) {
+    return window.studentFormIssues(d, existing, moneyLocked).map(x => x.html + (x.extra || ''));
 };
 
 // Paso siguiente después de matricular: registrar el pago. `opts.pay(id)` abre el formulario

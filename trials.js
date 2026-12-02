@@ -442,6 +442,9 @@ window.trialsPickGroup = function(inputId, gid, btn) {
     const clear = document.getElementById(inputId + '_clear');
     if (clear) clear.classList.toggle('sel', !gid);
     trialsSuggestDates(inputId, gid, true);
+    // el formulario que contiene el tablero se entera de la elección (ficha del estudiante:
+    // grupo elegido en palabras + fechas de la primera clase de ese grupo — 2 Dic 2026)
+    try { input.dispatchEvent(new Event('change', { bubbles: true })); } catch (_) {}
 };
 
 function trialsIsoLocal(d) {

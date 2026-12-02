@@ -1913,6 +1913,7 @@
         if (modal) modal.style.zIndex = LIFT_Z;
         const form = $('studentForm');
         if (!form) return;
+        if (typeof window.initStudentFormWizard === 'function') window.initStudentFormWizard(id || null); // asistente por pasos (2 Dic 2026)
         form.onsubmit = async (e) => {
             e.preventDefault();
             const btn = $('stuSubmitBtn');
@@ -1926,7 +1927,7 @@
             }
             // on a problem saveStudentForm leaves the form open (missing data, no permission…)
             if ($('studentFormModal')) {
-                if (btn) { btn.disabled = false; btn.textContent = id ? 'Actualizar Estudiante' : 'Guardar Estudiante'; }
+                if (btn) { btn.disabled = false; btn.textContent = btn.dataset.label || (id ? 'Guardar cambios' : 'Guardar estudiante'); }
             } else {
                 const sid = (saved && saved.student && saved.student.id) || id;
                 if (sid) lsSet(LS_LAST, sid);
