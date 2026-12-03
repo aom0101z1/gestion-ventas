@@ -4295,6 +4295,15 @@ window.confirmPaymentSummary = function(info) {
                 <div style="margin-top: 0.75rem; padding: 0.6rem 0.75rem; background: #fef3c7; border: 1px solid #f59e0b; border-radius: 6px; color: #78350f; font-size: 0.88rem; line-height: 1.45;">
                     ${info.warnings.map(w => `<div>⚠️ ${esc(w)}</div>`).join('')}
                 </div>` : ''}
+                ${info.methodCheck ? `
+                <div id="paymentMethodCheck" style="margin-top: 0.9rem; padding: 0.85rem 0.9rem; background: #fff7ed; border: 3px solid #ea580c; border-radius: 8px; color: #7c2d12;">
+                    <div style="font-weight: 800; font-size: 1.02rem; line-height: 1.3;">${esc(info.methodCheck.question)}</div>
+                    <div style="margin-top: 0.4rem; font-size: 0.9rem; line-height: 1.45;">${esc(info.methodCheck.detail)}</div>
+                    <label style="display: flex; gap: 0.55rem; align-items: flex-start; margin-top: 0.65rem; font-weight: 700; cursor: pointer;">
+                        <input type="checkbox" id="paymentMethodCheckBox" style="width: 20px; height: 20px; margin-top: 2px; flex: none;">
+                        <span>${esc(info.methodCheck.tick)}</span>
+                    </label>
+                </div>` : ''}
                 <div style="display: flex; gap: 0.75rem; justify-content: flex-end; margin-top: 1.25rem; flex-wrap: wrap;">
                     <button type="button" id="paymentConfirmBack" class="btn btn-secondary">← Corregir</button>
                     <button type="button" id="paymentConfirmOk" class="btn btn-primary" style="background: #16a34a; border-color: #16a34a;">✅ Sí, registrar el pago</button>
@@ -4302,8 +4311,21 @@ window.confirmPaymentSummary = function(info) {
             </div>`;
         document.body.appendChild(overlay);
         const done = (ok) => { overlay.remove(); resolve(ok); };
+        const okBtn = overlay.querySelector('#paymentConfirmOk');
         overlay.querySelector('#paymentConfirmBack').onclick = () => done(false);
-        overlay.querySelector('#paymentConfirmOk').onclick = () => done(true);
+        okBtn.onclick = () => { if (!okBtn.disabled) done(true); };
+        // The method question must be answered by hand: the green button stays off until the box is ticked.
+        const methodBox = overlay.querySelector('#paymentMethodCheckBox');
+        if (methodBox) {
+            const paint = () => {
+                okBtn.disabled = !methodBox.checked;
+                okBtn.style.opacity = methodBox.checked ? '1' : '0.45';
+                okBtn.style.cursor = methodBox.checked ? 'pointer' : 'not-allowed';
+                okBtn.title = methodBox.checked ? '' : 'Primero responde la pregunta de arriba';
+            };
+            methodBox.onchange = paint;
+            paint();
+        }
         overlay.querySelector('#paymentConfirmBack').focus();
     });
 };
@@ -5476,13 +5498,25 @@ async function processPayment(studentId) {
                 warnings.push(`El valor (${cop(baseAmount)}) es muy distinto al de la ficha (${cop(pb.listTotal)}). Revisa que no falte ni sobre un cero.`);
             }
 
+            // Fundador, 3 Dic 2026: "pasa mucho que se equivoca y coloca que el dinero entró en
+            // transferencia pero entró fue en efectivo, entonces descuadra la caja". Antes de guardar
+            // una transferencia la persona responde, marcando la casilla, que el dinero SÍ entró así.
+            const methodCheck = transferPart > 0 ? {
+                question: '¿ESTÁS SEGURO DE QUE EL DINERO ENTRÓ EN TRANSFERENCIA?',
+                detail: `Vas a registrar ${cop(transferPart)} por transferencia (${paymentMethod === 'Mixto' ? mixedBank : (paymentData.bank || 'banco')})`
+                    + `${paymentMethod === 'Mixto' ? ` y ${cop(mixedCashAmount)} en efectivo` : ''}. `
+                    + 'Si te pagaron en billetes, pulsa «← Corregir» y cambia el método a Efectivo: si no, la caja no cuadra en el cierre.',
+                tick: `Sí, lo revisé: ${cop(transferPart)} entraron por transferencia, no en efectivo.`
+            } : null;
+
             const confirmed = await window.confirmPaymentSummary({
                 studentName: student?.nombre || '',
                 what,
                 items: lineItems.length > 1 ? lineItems.map(i => ({ label: i.concept, amount: i.amount })) : [],
                 total: totalAmount,
                 how,
-                warnings
+                warnings,
+                methodCheck
             });
             if (!confirmed) return;
         }
