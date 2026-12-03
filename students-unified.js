@@ -1452,6 +1452,8 @@
         box.innerHTML = list.slice(0, MAX).map((s, rowIdx) => {
             const st = statusOf(s);
             const inactive = s.status === 'inactive';
+            // 🚫 marcado por administración: sigue viéndose inactivo, pero en morado y con NO CONTACTAR (3 Dic 2026)
+            const nc = inactive && rxDecision(s.id) === 'no_contactar';
             const groups = groupsOf(s);
             let chip = `<span class="su-chip" style="background:${esc(st.color)}1a;color:${esc(st.color)};border-color:${esc(st.color)}55;"
                               title="Estado del mes actual según Pagos (usa DP1)">${esc(st.icon || '')} ${esc(st.status)}</span>`;
@@ -1463,12 +1465,13 @@
                 const sl = SU.sent[s.id];
                 if (sl) sentMark = `<span class="su-sent" title="Enviado por ${esc(sl.by || '')}">✓ ${esc(timeCO(sl.at))} ${CHANNEL_ICON[sl.channel] || ''}</span>`;
             }
+            if (nc && !SU.bucket) chip = '<span class="su-chip su-chip-nc" title="Administración marcó: no contactar">🚫 NO CONTACTAR</span>';
             if (contact) {
                 // 📞 Inactivos · contactar: lo que importa es la decisión y el último contacto, no el cobro
                 const off = lastInactiveEntry(s);
                 const last = rxLast(s.id);
                 return `
-                <button type="button" class="su-item${s.id === SU.selectedId ? ' su-item-on' : ''}" data-su="pick" data-id="${esc(s.id)}">
+                <button type="button" class="su-item${s.id === SU.selectedId ? ' su-item-on' : ''}${nc ? ' su-item-nc' : ''}" data-su="pick" data-id="${esc(s.id)}">
                     <div class="su-item-top">
                         <span class="su-item-name"><span class="su-item-n">${rowIdx + 1}.</span> ${esc(s.nombre || '(sin nombre)')}</span>
                         <span style="display:flex;gap:0.3rem;align-items:center;flex-shrink:0;">${rxChip(s.id)}</span>
@@ -1480,7 +1483,7 @@
                 </button>`;
             }
             return `
-                <button type="button" class="su-item${s.id === SU.selectedId ? ' su-item-on' : ''}${inactive ? ' su-item-off' : ''}"
+                <button type="button" class="su-item${s.id === SU.selectedId ? ' su-item-on' : ''}${inactive ? ' su-item-off' : ''}${nc ? ' su-item-nc' : ''}"
                         data-su="pick" data-id="${esc(s.id)}">
                     <div class="su-item-top">
                         <span class="su-item-name"><span class="su-item-n">${rowIdx + 1}.</span> ${esc(s.nombre || '(sin nombre)')}</span>
@@ -1490,7 +1493,7 @@
                         ${groups.length ? groups.map(groupChipShort).join(' · ') : '<span class="su-muted">Sin grupo</span>'}
                         · DP ${esc(s.diaPago || '—')}
                         · ${s.tipoPago === 'POR_HORAS' ? `${money(s.valorHora)}/h` : money(window.getStudentMonthlyTotal(s))}
-                        ${inactive ? ' · <b style="color:#b91c1c;">Inactivo</b>' : ''}
+                        ${inactive ? ` · <b style="color:${nc ? '#6d28d9' : '#b91c1c'};">Inactivo</b>` : ''}
                         ${SU.bucket && rowOf(s.id) ? ` · <b>${esc(dueShort(rowOf(s.id)))}</b>` : ''}
                     </div>
                 </button>`;
@@ -1610,7 +1613,7 @@
 
     function rxChip(id) {
         const st = rxState(id);
-        const fixed = { review: ['⬜ sin revisar', '#6b7280', '#f3f4f6'], no: ['🚫 no contactar', '#991b1b', '#fee2e2'],
+        const fixed = { review: ['⬜ sin revisar', '#6b7280', '#f3f4f6'], no: ['🚫 NO CONTACTAR', '#5b21b6', '#ede9fe'],
             todo: ['📞 por llamar', '#1d4ed8', '#dbeafe'], due: ['⏰ volver a llamar', '#b45309', '#fef3c7'] }[st];
         const r = fixed || (() => { const x = rxResult(st); return [x.label, x.color, x.bg]; })();
         return `<span class="su-chip" style="background:${r[2]};color:${r[1]};border-color:${r[1]}44;">${esc(r[0])}</span>`;
@@ -1682,7 +1685,7 @@
             </div>` : '';
         let body = '';
         if (!d) body = admin ? '' : '<div class="su-muted" style="margin-top:0.4rem;">Administración aún no ha decidido si se contacta a este estudiante.</div>';
-        else if (d === 'no_contactar') body = '<div class="su-warn" style="margin-top:0.5rem;">🚫 No se debe contactar a este estudiante.</div>';
+        else if (d === 'no_contactar') body = '<div class="su-nc-banner">🚫 NO CONTACTAR — a este estudiante no se le escribe ni se le llama.</div>';
         else if (canWrite()) {
             const pick = RX.pick[s.id] || '';
             const wa = rxWaLink(s);
@@ -2172,6 +2175,7 @@
                         <h3 class="su-name">${esc(s.nombre || '(sin nombre)')}
                             <span class="su-chip" style="background:${inactive ? '#fee2e2' : '#d1fae5'};color:${inactive ? '#b91c1c' : '#065f46'};border-color:${inactive ? '#fecaca' : '#a7f3d0'};">
                                 ${inactive ? '❌ Inactivo' : '✅ Activo'}</span>
+                            ${inactive && rxDecision(s.id) === 'no_contactar' ? '<span class="su-chip su-chip-nc">🚫 NO CONTACTAR</span>' : ''}
                         </h3>
                         <div class="su-muted" style="font-size:0.8rem;">${esc(s.id)}${s.createdAt ? ' · registrado ' + fmtDate(s.createdAt) : ''}</div>
                         ${inactive && off ? `<div class="su-warn">Inactivo desde ${fmtDate(off.date || off.changedAt)}${off.reason ? ' · ' + esc(off.reason) : ''}${off.notes ? ' · ' + esc(off.notes) : ''}</div>` : ''}
@@ -2802,6 +2806,9 @@
         .su-rx-pick:hover { border-color:#6366f1; }
         .su-rx-pick.on { background:#4f46e5; border-color:#4f46e5; color:#fff; }
         .su-rx-stats { margin-top:0.55rem; font-size:0.8rem; color:#374151; line-height:1.4; }
+        .su-item-nc { background:#f5f3ff !important; border-color:#c4b5fd !important; }
+        .su-chip-nc { background:#ede9fe; color:#5b21b6; border-color:#c4b5fd; }
+        .su-nc-banner { margin-top:0.5rem; background:#ede9fe; color:#4c1d95; border:1px solid #c4b5fd; border-radius:6px; padding:0.45rem 0.65rem; font-weight:700; }
         .su-item-n { color:#9ca3af; font-size:0.74rem; font-weight:700; margin-right:0.15rem; }
         .su-att { margin-bottom:0.6rem; font-size:0.86rem; color:#374151; }
         .su-att-g { margin-bottom:0.45rem; }
