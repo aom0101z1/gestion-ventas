@@ -1557,7 +1557,10 @@
     const rxDecision = (id) => (rxRec(id).decision || {}).value || '';
     const rxMessage = () => String((RX.data && RX.data._config && RX.data._config.message) || '').trim();
     const rxOffDate = (s) => { const o = lastInactiveEntry(s); return o ? isoDay(o.date || o.changedAt) : ''; };
-    const rxInactive = () => window.StudentManager.getStudents({ status: 'inactive' }).filter(s => s.modalidad !== 'Prueba');
+    // Fundador, 3 Dic 2026: "quita de la lista de inactivos a todos los estudiantes que sean de COATS" —
+    // son del programa de la empresa (Modalidad Compañía · COATS), no se les escribe la promoción.
+    const isCoats = (s) => String(s.modalidadDetalle || '').trim().toUpperCase() === 'COATS';
+    const rxInactive = () => window.StudentManager.getStudents({ status: 'inactive' }).filter(s => s.modalidad !== 'Prueba' && !isCoats(s));
     function rxLog(id) {
         return Object.entries(rxRec(id).log || {}).map(([key, e]) => Object.assign({ key }, e)).filter(e => e && e.at)
             .sort((a, b) => String(a.at).localeCompare(String(b.at)));
@@ -1852,7 +1855,7 @@
     function exportLists() {
         const all = window.StudentManager.getStudents({ status: 'all' }).filter(s => s.modalidad !== 'Prueba');
         return [
-            { key: 'inactive', label: 'Inactivos (ya no estudian)', rows: all.filter(s => s.status === 'inactive') },
+            { key: 'inactive', label: 'Inactivos (ya no estudian, sin COATS)', rows: all.filter(s => s.status === 'inactive' && !isCoats(s)) },
             { key: 'active', label: 'Activos', rows: all.filter(s => s.status !== 'inactive') },
             { key: 'view', label: 'Lo que tengo filtrado en la lista ahora', rows: filteredStudents() },
             { key: 'all', label: 'Todos', rows: all }
@@ -2015,18 +2018,24 @@
             if (!g.uid) return `<div class="su-att-g">${head} — <span class="su-muted">este estudiante no tiene cuenta de TutorBox (🎟️ código): sin cuenta no queda registro de su asistencia.</span></div>`;
             const marks = g.dates.map(x => {
                 const outside = (win.from && x.d < win.from) ? 'antes de iniciar' : (win.to && x.d > win.to) ? 'después de retirarse' : '';
-                return Object.assign({ outside, kind: outside ? 'out' : (x.mins >= ATT_SHORT_MIN ? 'yes' : x.mins > 0 ? 'short' : 'no') }, x);
+                // presence is ALWAYS shown, also outside the period: an inactive student who keeps coming is
+                // exactly what the owner wants to see. Only an absence outside the period turns grey.
+                const kind = x.mins >= ATT_SHORT_MIN ? 'yes' : x.mins > 0 ? 'short' : (outside ? 'out' : 'no');
+                return Object.assign({ outside, kind }, x);
             });
             const counted = marks.filter(m => !m.outside);
             const came = counted.filter(m => m.mins > 0).length;
             const pct = counted.length ? Math.round(came * 100 / counted.length) : null;
-            const last = counted.find(m => m.mins > 0);
-            const summary = counted.length
+            const last = marks.find(m => m.mins > 0);
+            const extra = marks.filter(m => m.outside && m.mins > 0);
+            const extraTxt = extra.length ? ` · <b style="color:#b45309;">⚠ entró a ${extra.length} clase(s) ${extra[0].outside}</b>` : '';
+            const summary = (counted.length
                 ? `asistió a <b>${came} de ${counted.length}</b> clases (${pct} %)${last ? ` · última vez: ${fmtDate(last.d)}` : ' · no ha entrado a ninguna'}`
-                : `<span class="su-muted">ninguna de las últimas ${marks.length} clases del grupo cae en el periodo en que estuvo activo.</span>`;
+                : `<span class="su-muted">ninguna de las últimas ${marks.length} clases del grupo cae en el periodo en que estuvo activo.</span>`) + extraTxt;
             const chips = marks.map(m => {
                 const label = m.kind === 'yes' ? `✓ ${shortDay(m.d)}` : m.kind === 'short' ? `◐ ${shortDay(m.d)} · ${m.mins}′` : m.kind === 'no' ? `✗ ${shortDay(m.d)}` : `· ${shortDay(m.d)}`;
-                const tip = m.kind === 'yes' ? `Asistió · ${m.mins} min en la sala` : m.kind === 'short' ? `Entró solo ${m.mins} min` : m.kind === 'no' ? 'No asistió' : `No cuenta: ${m.outside}`;
+                const tip = (m.kind === 'yes' ? `Asistió · ${m.mins} min en la sala` : m.kind === 'short' ? `Entró solo ${m.mins} min` : m.kind === 'no' ? 'No asistió' : `No cuenta: ${m.outside}`)
+                    + (m.outside && m.mins > 0 ? ` (${m.outside})` : '');
                 return `<span class="su-att-c su-att-${m.kind}" title="${esc(fmtDate(m.d))} — ${esc(tip)}">${esc(label)}</span>`;
             }).join('');
             return `<div class="su-att-g"><div>${head} · ${summary}</div><div class="su-att-chips">${chips}</div></div>`;
