@@ -4065,8 +4065,20 @@ window.compactStudentPhotos = async function() {
     return { fixed, saved };
 };
 
+/** Short, stable fingerprint of a photo data-URL (length + FNV-1a): equal on every computer. */
+window.photoSourceStamp = function(dataUrl) {
+    const str = String(dataUrl || '');
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+    }
+    return `${str.length}:${(h >>> 0).toString(36)}`;
+};
+
 window.syncClassPhotos = async function(opts = {}) {
     const quiet = !!opts.quiet;
+    const db = window.firebaseModules.database;
     const btn = document.getElementById('syncClassPhotosBtn');
     // Only students whose account has a classroom selfie (when we know it) — one small call.
     const known = Object.keys(window._liveByUid || {}).length > 0;
@@ -4088,14 +4100,24 @@ window.syncClassPhotos = async function(opts = {}) {
                 if (!raw) continue;
                 const staffPhoto = s.photoUrl && s.photoUpdatedBy && s.photoUpdatedBy !== 'classroom';
                 if (staffPhoto) { skipped++; continue; }
+                // Compare the SOURCE selfie (the same text on every computer), never the
+                // shrunk copy: each computer's canvas writes the JPEG with different bytes,
+                // so comparing copies made every session rewrite all ~100 photos (3 Dic 2026).
+                const src = window.photoSourceStamp(raw);
+                if (s.photoUrl && s.photoSrc === src) { skipped++; continue; }
                 const photo = await window.shrinkPhotoDataUrl(raw);
-                if (s.photoUrl === photo) { skipped++; continue; }
-                await window.StudentManager.updateStudent(s.id, {
+                // Straight to the ficha, NOT through updateStudent: a classroom selfie is not
+                // a movement made by staff, so it writes no audit line and sends no e-mail to
+                // the owner (96 % of the audit log was this sync, and it buried real alerts).
+                const patch = {
                     photoUrl: photo,
+                    photoSrc: src,
                     photoUpdatedAt: new Date().toISOString(),
                     photoUpdatedBy: 'classroom',
                     photoUpdatedByEmail: 'tutorbox.app/class'
-                });
+                };
+                await db.update(db.ref(window.FirebaseData.database, `students/${s.id}`), patch);
+                Object.assign(s, patch);
                 updated++;
             }
         }
@@ -4103,7 +4125,7 @@ window.syncClassPhotos = async function(opts = {}) {
         if (updated && typeof window.loadStudentsTab === 'function') window.loadStudentsTab();
     } catch (e) {
         console.error('syncClassPhotos:', e);
-        window.showNotification(`❌ Error sincronizando fotos: ${e.message}`, 'error');
+        if (!quiet) window.showNotification(`❌ Error sincronizando fotos: ${e.message}`, 'error');
     } finally {
         if (btn) { btn.disabled = false; btn.textContent = '📸 Sincronizar fotos de clase'; }
     }

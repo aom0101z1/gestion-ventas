@@ -491,6 +491,7 @@
     // paymentReceipts/{autoId} (this module's third and last allowed write).
 
     const RECEIPT_FN_URL = 'https://us-central1-tutorbox-4d7c9.cloudfunctions.net/readReceipt';
+    const RECEIPT_IMAGE_FN_URL = 'https://us-central1-tutorbox-4d7c9.cloudfunctions.net/getReceiptImage';
     // The school's REAL destination accounts (founder, 26 Oct 2026). Matching uses the last 4 digits
     // (receipts often mask the rest) or, without digits, the name. Bre-B key = the same Nequi number.
     const SCHOOL_ACCOUNTS = [
@@ -557,6 +558,41 @@
             const ids = Array.isArray(r.paymentIds) && r.paymentIds.length ? r.paymentIds : (r.paymentId ? [r.paymentId] : []);
             ids.forEach(pid => SU.receiptByPayment.set(pid, Object.assign({ id: rid }, r)));
         });
+    }
+
+    /**
+     * How much of a comprobante (by reference) is already registered as payments, and for whom.
+     * Counts the TRANSFER amount of the payments each receipt record points to; a record whose
+     * payments are unknown counts as the whole comprobante (safe side: nothing left to reuse).
+     */
+    function receiptUsage(key) {
+        const out = { used: 0, who: [] };
+        if (!key) return out;
+        Object.values(SU.receipts || {}).filter(r => r && refKey(r.reference) === key).forEach(r => {
+            const ids = Array.isArray(r.paymentIds) && r.paymentIds.length ? r.paymentIds : (r.paymentId ? [r.paymentId] : []);
+            let sum = 0;
+            ids.forEach(pid => {
+                const p = window.PaymentManager?.payments?.get(pid);
+                if (p && p.method === 'Transferencia') sum += Number(p.amount) || 0;
+            });
+            out.used += sum > 0 ? sum : (Number(r.amount) || 0);
+            const name = r.studentName || r.studentId || '—';
+            if (!out.who.includes(name)) out.who.push(name);
+        });
+        return out;
+    }
+
+    /** 📎 from anywhere (the payment form's «Subir comprobante» button): open the reader for this student. */
+    async function openReceiptFor(id) {
+        try {
+            injectStyles();
+            await ensureLoaded();
+            if (SU.receipts === null || !SU.receiptByPayment) await loadReceipts();
+            openReceiptModal(id);
+        } catch (e) {
+            console.error('Comprobante — abrir:', e);
+            notify('❌ No se pudo abrir el lector de comprobantes: ' + (e.message || e), 'error');
+        }
     }
 
     // Firebase Storage: the CRM page does not import it (InvoiceStorage falls back to DB-only), so load the
@@ -718,7 +754,12 @@
         else if (!key) add('warn', 'Sin número de referencia: no se puede verificar si ya se usó.');
         else {
             const dup = all.find(r => refKey(r.reference) === key);
-            if (dup) add('stop', `Referencia ${d.reference} YA registrada el ${fmtDate(dup.at)} para ${dup.studentName || dup.studentId} (por ${dup.readBy || '—'}).`);
+            // One transfer may pay two fichas (hermanos) or two months: the reference can be used
+            // again while the payments registered with it add up to less than the comprobante.
+            const usage = dup ? receiptUsage(key) : null;
+            const left = dup ? (Number(d.amount) || 0) - usage.used : 0;
+            if (dup && left > 0) add('warn', `Referencia ${d.reference} ya se usó para ${usage.who.join(', ')} por ${money(usage.used)}: de este comprobante quedan ${money(left)} por registrar (¿hermanos o dos pagos con una sola transferencia?).`);
+            else if (dup) add('stop', `Referencia ${d.reference} YA registrada el ${fmtDate(dup.at)} para ${dup.studentName || dup.studentId} (por ${dup.readBy || '—'}).`);
             else add('ok', `Referencia ${d.reference} no se ha usado antes.`);
         }
         if (all && d.amount > 0 && d.dateIso) {
@@ -786,7 +827,7 @@
         const s = window.StudentManager.students.get(id);
         if (!s) return;
         closeReceiptModal();
-        Object.assign(RC, { studentId: id, blob: null, mime: '', ext: '', name: '', previewUrl: '', data: null, model: '', busy: false });
+        Object.assign(RC, { studentId: id, blob: null, mime: '', ext: '', name: '', previewUrl: '', data: null, model: '', busy: false, imageRef: null });
         const { owe, source } = owedFor(s);
         const el = document.createElement('div');
         el.id = 'suRcModal';
@@ -858,7 +899,7 @@
         try {
             const p = await prepareReceiptFile(file);
             if (RC.previewUrl) { try { URL.revokeObjectURL(RC.previewUrl); } catch (e) { /* noop */ } }
-            Object.assign(RC, p, { name: file.name || `comprobante.${p.ext}`, data: null, model: '', previewUrl: '' });
+            Object.assign(RC, p, { name: file.name || `comprobante.${p.ext}`, data: null, model: '', previewUrl: '', imageRef: null });
             const pv = $('suRcPreview');
             if (pv) {
                 pv.classList.remove('su-muted');
@@ -909,6 +950,7 @@
             if (!res.ok || !j.ok) throw new Error(RC_ERR[j.error] || j.error || `HTTP ${res.status}`);
             RC.data = j.data || {};
             RC.model = j.model || '';
+            RC.imageRef = j.imageRef || null; // the image, already kept by the server (TutorBox Storage)
             if (SU.receipts === null) await loadReceipts(); // retry the duplicate source once
             renderRcFields();
             rcUpdate();
@@ -918,6 +960,9 @@
         } finally {
             RC.busy = false;
             if ($('suRcRead')) { btn.disabled = false; btn.textContent = RC.data ? '🔍 Leer de nuevo' : '🔍 Leer comprobante'; }
+            // rcUpdate() above ran while busy, which left «Registrar pago con estos datos» disabled until
+            // someone typed in a field: paint it again now that the reading is over (3 Dic 2026).
+            if (RC.data && $('suRcGo')) rcUpdate();
         }
     }
 
@@ -1051,9 +1096,14 @@
         RC.busy = true;
         btn.disabled = true;
         btn.textContent = '⏳ Guardando imagen…';
-        let img = { imagePath: null, imageUrl: null };
-        try {
-            img = await uploadReceiptImage(s.id);
+        let img = { imagePath: null, imageUrl: null, tbxImagePath: RC.imageRef || null };
+        if (!img.tbxImagePath) try {
+            // older reader without server-side storage: keep the image in the CRM's own Storage.
+            // 20 s at most — the Storage SDK retries for minutes when the bucket does not answer.
+            img = Object.assign(await Promise.race([
+                uploadReceiptImage(s.id),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('el almacenamiento no respondió en 20 s')), 20000))
+            ]), { tbxImagePath: null });
         } catch (e) {
             console.warn('Comprobante — Storage:', e);
             if (!confirm('No se pudo guardar la imagen del comprobante (¿Storage o sus reglas sin publicar?).\n\n¿Continuar con el pago sin guardar la imagen?')) {
@@ -1067,9 +1117,13 @@
             flags: checks.filter(c => c.level !== 'ok').map(c => `${RC_ICON[c.level]} ${c.text}`)
         };
         const sug = suggestMonths(s, d.amount);
+        // one transfer can pay two fichas (hermanos) or two months: what is still free of this reference
+        const usage = receiptUsage(refKey(d.reference));
+        const usable = Math.max(0, (Number(d.amount) || 0) - usage.used);
         RC.busy = false;
         closeReceiptModal();
         await openPayment(s.id, {
+            receipt: { studentId: s.id, amount: d.amount, usable, reference: d.reference || '', provider: d.provider || '', at: Date.now() },
             prefill: () => prefillPaymentModal(s, d, sug),
             afterSave: () => saveReceiptRecord(ctx)
         });
@@ -1110,6 +1164,7 @@
             destinationAccount: d.destinationAccount,
             imagePath: ctx.img.imagePath,
             imageUrl: ctx.img.imageUrl,
+            tbxImagePath: ctx.img.tbxImagePath || null, // image kept by the server (staff cannot change it)
             readBy: cu?.email || cu?.uid || 'desconocido',
             at: new Date().toISOString(),
             confidence: d.confidence,
@@ -1138,6 +1193,20 @@
         const w = window.open('', '_blank'); // opened inside the click → not blocked as a popup
         try {
             let url = r.imageUrl;
+            if (!url && r.tbxImagePath) {
+                // kept by the server: ask for it with the bridge key and show it from memory
+                const res = await fetch(RECEIPT_IMAGE_FN_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'x-admin-key': bridgeKey() || '' },
+                    body: JSON.stringify({ path: r.tbxImagePath })
+                });
+                const j = await res.json().catch(() => ({}));
+                if (!res.ok || !j.ok) throw new Error(j.error || `HTTP ${res.status}`);
+                const bin = atob(j.base64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                url = URL.createObjectURL(new Blob([bytes], { type: j.mimeType || 'image/jpeg' }));
+            }
             if (!url && r.imagePath) {
                 const api = await getStorageApi();
                 url = await api.getDownloadURL(api.ref(api.storage, r.imagePath));
@@ -1422,6 +1491,220 @@
         return offs.length ? offs[offs.length - 1] : null;
     }
 
+    // ───────────────────────── 📤 Extraer listas (3 Dic 2026, fundador) ─────────────────────────
+    // "Un botón de extraer listas en la lista de estudiantes, solo visible para mí como admin con mi
+    // cuenta admin@ciudadbilingue.com" — primera lista: los inactivos, para que Felipe les escriba una
+    // promoción. Nada se escribe: arma el archivo en el navegador con lo que ya está cargado.
+    // Sin número de documento: es una lista para escribirle a la gente, no una ficha.
+    const isOwnerAccount = () => String(window.FirebaseData?.currentUser?.email || '').toLowerCase() === 'admin@ciudadbilingue.com';
+    const EXPORT_COLS = [
+        ['Nombre', s => s.nombre || ''],
+        ['Estado', s => s.status === 'inactive' ? 'Inactivo' : 'Activo'],
+        ['Celular', s => exportPhones(s)[0] || ''],
+        ['Otro teléfono', s => exportPhones(s).slice(1).join(' / ')],
+        ['Acudiente', s => s.acudiente || ''],
+        ['Edad', s => s.edad || ''],
+        ['Grupo', s => groupsOf(s).join(' + ')],
+        ['Horario y profesor', s => groupsOf(s).map(g => { const r = groupRec(g); return r ? [groupSchedule(r), r.teacherName].filter(Boolean).join(' · ') : ''; }).filter(Boolean).join(' + ')],
+        ['Modalidad', s => s.modalidad || ''],
+        ['Mensualidad', s => Number(s.valor) > 0 ? Number(s.valor) : ''],
+        ['Inicio de clases', s => isoDay(s.fechaInicio)],
+        ['Inactivo desde', s => { const o = s.status === 'inactive' ? lastInactiveEntry(s) : null; return o ? isoDay(o.date || o.changedAt) : ''; }],
+        ['Motivo del retiro', s => { const o = s.status === 'inactive' ? lastInactiveEntry(s) : null; return o ? [o.reason, o.notes].filter(Boolean).join(' · ') : ''; }],
+        ['Último pago (fecha)', s => { const p = (window._lastPayByStudent || {})[s.id]; return p && p.date ? isoDay(p.date instanceof Date ? p.date.toISOString() : p.date) : ''; }],
+        ['Último pago (valor)', s => { const p = (window._lastPayByStudent || {})[s.id]; return p ? Math.round(p.amount) : ''; }],
+        ['Correo', s => s.correo || '']
+    ];
+    function isoDay(v) { const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(v || '')); return m ? m[1] : ''; }
+    /** Celulares de la ficha (10 dígitos que empiezan por 3), el primero es el de WhatsApp. */
+    function exportPhones(s) {
+        return String(s.telefono || '').split(/[\/,;]+/).map(t => t.replace(/\D/g, '')).filter(Boolean)
+            .map(t => (t.length === 12 && t.startsWith('57') ? t.slice(2) : t));
+    }
+    function exportLists() {
+        const all = window.StudentManager.getStudents({ status: 'all' }).filter(s => s.modalidad !== 'Prueba');
+        return [
+            { key: 'inactive', label: 'Inactivos (ya no estudian)', rows: all.filter(s => s.status === 'inactive') },
+            { key: 'active', label: 'Activos', rows: all.filter(s => s.status !== 'inactive') },
+            { key: 'view', label: 'Lo que tengo filtrado en la lista ahora', rows: filteredStudents() },
+            { key: 'all', label: 'Todos', rows: all }
+        ];
+    }
+    function exportCsv(rows) {
+        const cell = (v) => { const t = String(v ?? '').replace(/\r?\n/g, ' ').trim(); return /[";\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+        // punto y coma + BOM: así Excel en español lo abre en columnas y con las tildes bien
+        return '﻿' + [EXPORT_COLS.map(c => c[0]).join(';'), ...rows.map(s => EXPORT_COLS.map(c => cell(c[1](s))).join(';'))].join('\r\n');
+    }
+    function closeExportModal() { const m = $('suExportModal'); if (m) m.remove(); }
+    function openExportModal() {
+        if (!isOwnerAccount()) return;
+        closeExportModal();
+        const lists = exportLists();
+        const el = document.createElement('div');
+        el.id = 'suExportModal';
+        el.className = 'su-card-modal';
+        el.innerHTML = `
+            <div class="su-card-box" role="dialog" aria-label="Extraer listas" style="max-width:520px;display:block;padding:1.25rem;">
+                <div class="su-row-between" style="align-items:flex-start;">
+                    <h3 style="margin:0;font-size:1.1rem;">📤 Extraer una lista de estudiantes</h3>
+                    <button type="button" class="su-linkbtn" data-ex="close" title="Cerrar" style="font-size:1.2rem;color:#6b7280;">✕</button>
+                </div>
+                <p class="su-muted" style="font-size:0.85rem;margin:0.35rem 0 0.75rem;">Elige la lista. El archivo se abre en Excel; trae nombre, celular, acudiente, grupo, desde cuándo está inactivo y su último pago. No trae números de documento.</p>
+                <div style="display:flex;flex-direction:column;gap:0.4rem;margin-bottom:0.9rem;">
+                    ${lists.map((l, i) => `<label style="display:flex;gap:0.5rem;align-items:center;padding:0.5rem 0.65rem;border:1px solid #e5e7eb;border-radius:8px;cursor:pointer;">
+                        <input type="radio" name="suExList" value="${l.key}"${i === 0 ? ' checked' : ''}> <span style="flex:1;">${esc(l.label)}</span> <b>${l.rows.length}</b></label>`).join('')}
+                </div>
+                <div class="su-card-actions">
+                    <button type="button" class="su-btn" style="background:#16a34a;" data-ex="file">⬇️ Descargar para Excel</button>
+                    <button type="button" class="su-btn" style="background:#0e7490;" data-ex="copy">📋 Copiar nombre y celular</button>
+                    <button type="button" class="su-btn" style="background:#6b7280;" data-ex="close">Cerrar</button>
+                </div>
+                <div id="suExMsg" class="su-card-msg"></div>
+            </div>`;
+        el.addEventListener('click', async (e) => {
+            if (e.target === el) { closeExportModal(); return; }
+            const b = e.target.closest('[data-ex]');
+            if (!b) return;
+            if (b.dataset.ex === 'close') { closeExportModal(); return; }
+            const key = el.querySelector('input[name="suExList"]:checked')?.value;
+            const list = exportLists().find(l => l.key === key);
+            const msg = $('suExMsg');
+            if (!list || !list.rows.length) { if (msg) { msg.textContent = 'Esa lista está vacía.'; msg.className = 'su-card-msg su-card-msg-warn'; } return; }
+            const rows = list.rows.slice().sort((a, b2) => String(a.nombre || '').localeCompare(String(b2.nombre || ''), 'es'));
+            if (b.dataset.ex === 'file') {
+                const name = `estudiantes-${key === 'inactive' ? 'inactivos' : key === 'active' ? 'activos' : key === 'view' ? 'filtrados' : 'todos'}-${today()}.csv`;
+                const url = URL.createObjectURL(new Blob([exportCsv(rows)], { type: 'text/csv;charset=utf-8' }));
+                const a = document.createElement('a');
+                a.href = url; a.download = name;
+                document.body.appendChild(a); a.click(); a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 5000);
+                if (msg) { msg.textContent = `✅ ${rows.length} estudiantes en «${name}» (mira tu carpeta de Descargas).`; msg.className = 'su-card-msg su-card-msg-ok'; }
+            } else {
+                const text = rows.map(s => `${s.nombre || ''}\t${exportPhones(s)[0] || ''}`).join('\n');
+                try {
+                    await navigator.clipboard.writeText(text);
+                    if (msg) { msg.textContent = `✅ ${rows.length} nombres con su celular copiados: pégalos en Excel o en un chat.`; msg.className = 'su-card-msg su-card-msg-ok'; }
+                } catch (err) {
+                    if (msg) { msg.textContent = '❌ El navegador no dejó copiar. Usa «Descargar para Excel».'; msg.className = 'su-card-msg su-card-msg-err'; }
+                }
+            }
+        });
+        document.body.appendChild(el);
+    }
+
+    // ───────────────────────── 📋 Asistencia (3 Dic 2026, fundador) ─────────────────────────
+    // "Agrega la asistencia de los estudiantes en el perfil… así yo puedo ver la asistencia en caso
+    // tal de que requiera." SOLO LECTURA: las clases en vivo de la sala de su grupo en TutorBox
+    // (el mismo dato del tablero «Grupos activos»): getClassLinks SIN apply (grupo → sala) +
+    // getGroupsAttendance (últimas clases de la sala, con los minutos de cada estudiante).
+    const ATT_CF = 'https://us-central1-tutorbox-4d7c9.cloudfunctions.net';
+    const ATT_LAST = 20;                 // lo máximo que entrega la función
+    const ATT_TTL = 5 * 60 * 1000;
+    const ATT_SHORT_MIN = 15;            // menos de esto = entró pero casi no estuvo
+    const attCache = new Map();          // studentId → { at, groups: [...], error }
+    const attLoading = new Set();
+    let attLinks = null, attLinksAt = 0;
+
+    async function attPost(fn, body) {
+        const key = bridgeKey();
+        if (!key) throw new Error('falta la clave del puente TutorBox (recarga la página)');
+        let r;
+        try {
+            r = await fetch(`${ATT_CF}/${fn}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-key': key }, body: JSON.stringify(body) });
+        } catch (e) { throw new Error('sin conexión con TutorBox'); }
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+        return j;
+    }
+
+    /** grupo del CRM → sala de clase en vivo. Lectura pura: nunca se envía apply. */
+    async function attClassLinks() {
+        if (attLinks && Date.now() - attLinksAt < ATT_TTL) return attLinks;
+        const manual = {};
+        for (const g of (window.GroupsManager2?.groups?.values?.() || [])) {
+            if (g && g.classCode && /^\d{6}$/.test(String(g.classCode))) manual[g.groupId] = String(g.classCode);
+        }
+        const j = await attPost('getClassLinks', { manual });
+        attLinks = j.byGroup || {};
+        attLinksAt = Date.now();
+        return attLinks;
+    }
+
+    async function fetchAttendance(s) {
+        const out = { at: Date.now(), groups: [], error: null };
+        try {
+            const gids = groupsOf(s).filter(g => /^\d{1,6}$/.test(g));
+            if (gids.length) {
+                const links = await attClassLinks();
+                const groups = {};
+                gids.forEach(g => { const hit = links[g]; if (hit && /^\d{6}$/.test(String(hit.code))) groups[g] = String(hit.code); });
+                const by = Object.keys(groups).length ? ((await attPost('getGroupsAttendance', { groups, last: ATT_LAST })).byGroup || {}) : {};
+                for (const g of gids) {
+                    const a = by[g];
+                    if (!a) { out.groups.push({ gid: g, code: groups[g] || null, noRoom: !groups[g], dates: [] }); continue; }
+                    const uid = s.tutorboxUid || (a.uids || {})[s.id] || null;
+                    out.groups.push({
+                        gid: g, code: a.code, uid,
+                        dates: (a.dates || []).map(d => ({ d, mins: uid && a.present && a.present[d] ? (Number(a.present[d][uid]) || 0) : 0 }))
+                    });
+                }
+            }
+        } catch (e) {
+            out.error = e.message || String(e);
+        }
+        attCache.set(s.id, out);
+        return out;
+    }
+
+    /** Solo cuentan las clases entre su inicio y su retiro: antes o después no son faltas. */
+    function attWindow(s) {
+        const iso = (v) => { const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(v || '')); return m ? m[1] : ''; };
+        const off = s.status === 'inactive' ? lastInactiveEntry(s) : null;
+        return { from: iso(s.fechaInicio), to: off ? iso(off.date || off.changedAt) : '' };
+    }
+
+    function attendanceBlock(s) {
+        const c = attCache.get(s.id);
+        if (!c || Date.now() - c.at > ATT_TTL) {
+            if (!attLoading.has(s.id)) {
+                attLoading.add(s.id);
+                fetchAttendance(s).finally(() => {
+                    attLoading.delete(s.id);
+                    if (SU.selectedId === s.id && $('suAtt')) $('suAtt').innerHTML = attendanceBlock(s);
+                });
+            }
+            return '<span class="su-muted">Cargando asistencia…</span>';
+        }
+        const retry = ' <button type="button" class="su-linkbtn" data-su="att">↻ volver a consultar</button>';
+        if (c.error) return `<span class="su-muted">No se pudo consultar la asistencia (${esc(c.error)}).</span>${retry}`;
+        if (!c.groups.length) return '<span class="su-muted">Sin grupo con número: no hay sala de clase de la cual leer la asistencia.</span>';
+        const win = attWindow(s);
+        const shortDay = (d) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d); return m ? `${Number(m[3])} ${MESES[Number(m[2]) - 1].slice(0, 3)}` : d; };
+        return c.groups.map(g => {
+            const head = `<b>G${esc(g.gid)}</b>${g.code ? ` · sala ${esc(g.code)}` : ''}`;
+            if (g.noRoom) return `<div class="su-att-g">${head} — <span class="su-muted">este grupo no tiene sala de clase en vivo enlazada.</span></div>`;
+            if (!g.dates.length) return `<div class="su-att-g">${head} — <span class="su-muted">la sala todavía no registra clases.</span></div>`;
+            if (!g.uid) return `<div class="su-att-g">${head} — <span class="su-muted">este estudiante no tiene cuenta de TutorBox (🎟️ código): sin cuenta no queda registro de su asistencia.</span></div>`;
+            const marks = g.dates.map(x => {
+                const outside = (win.from && x.d < win.from) ? 'antes de iniciar' : (win.to && x.d > win.to) ? 'después de retirarse' : '';
+                return Object.assign({ outside, kind: outside ? 'out' : (x.mins >= ATT_SHORT_MIN ? 'yes' : x.mins > 0 ? 'short' : 'no') }, x);
+            });
+            const counted = marks.filter(m => !m.outside);
+            const came = counted.filter(m => m.mins > 0).length;
+            const pct = counted.length ? Math.round(came * 100 / counted.length) : null;
+            const last = counted.find(m => m.mins > 0);
+            const summary = counted.length
+                ? `asistió a <b>${came} de ${counted.length}</b> clases (${pct} %)${last ? ` · última vez: ${fmtDate(last.d)}` : ' · no ha entrado a ninguna'}`
+                : `<span class="su-muted">ninguna de las últimas ${marks.length} clases del grupo cae en el periodo en que estuvo activo.</span>`;
+            const chips = marks.map(m => {
+                const label = m.kind === 'yes' ? `✓ ${shortDay(m.d)}` : m.kind === 'short' ? `◐ ${shortDay(m.d)} · ${m.mins}′` : m.kind === 'no' ? `✗ ${shortDay(m.d)}` : `· ${shortDay(m.d)}`;
+                const tip = m.kind === 'yes' ? `Asistió · ${m.mins} min en la sala` : m.kind === 'short' ? `Entró solo ${m.mins} min` : m.kind === 'no' ? 'No asistió' : `No cuenta: ${m.outside}`;
+                return `<span class="su-att-c su-att-${m.kind}" title="${esc(fmtDate(m.d))} — ${esc(tip)}">${esc(label)}</span>`;
+            }).join('');
+            return `<div class="su-att-g"><div>${head} · ${summary}</div><div class="su-att-chips">${chips}</div></div>`;
+        }).join('') + `<div class="su-muted" style="font-size:0.76rem;margin-top:0.25rem;">Clases más recientes de la sala del grupo (hasta ${ATT_LAST}), la última primero. ✓ asistió · ◐ entró menos de ${ATT_SHORT_MIN} min · ✗ faltó · gris = fuera de su periodo.${retry}</div>`;
+    }
+
     // CRM staff names for the "Registró" column: one READ of users/*/profile per session
     // (users/.read is open to any signed-in user; nothing is written). Repaints when loaded.
     const staffNames = new Map();
@@ -1620,6 +1903,9 @@
                         ${s.paymentNotes ? field('Acuerdo antiguo 📋', esc(s.paymentNotes)) : ''}
                     </div>
                 </div>
+
+                <h4 class="su-h4">Asistencia <span class="su-muted" style="font-weight:500;font-size:0.8rem;">· clases en vivo de su grupo</span></h4>
+                <div id="suAtt" class="su-att">${attendanceBlock(s)}</div>
 
                 ${notes.length ? `
                 <h4 class="su-h4">Notas (${notes.length})${canWrite() ? ' <button type="button" class="su-linkbtn" data-su="notes">ver / agregar</button>' : ''}</h4>
@@ -1881,6 +2167,8 @@
         const modal = $('paymentModal');
         const form = $('paymentForm');
         if (!modal || !form) return;
+        // 📎 this payment comes with its comprobante (showPaymentModal just cleared the previous one)
+        if (opts.receipt) window._payReceipt = opts.receipt;
         modal.style.zIndex = LIFT_Z;
         // Same validated path as Pagos (anti-fraud, pricing, books, invoice), then refresh.
         form.onsubmit = async (e) => {
@@ -2041,9 +2329,16 @@
                 case 'pick': selectStudent(el.dataset.id); break;
                 case 'pay': await openPayment(id); break;
                 case 'receipt': openReceiptModal(id); break;
+                case 'att': { // 📋 volver a consultar la asistencia de esta ficha
+                    attCache.delete(id);
+                    const st = window.StudentManager.students.get(id);
+                    if (st && $('suAtt')) $('suAtt').innerHTML = attendanceBlock(st);
+                    break;
+                }
                 case 'rcView': await viewReceipt(el.dataset.pid); break;
                 case 'edit': if (id) await openEdit(id); break;
                 case 'new': await openEdit(null); break;
+                case 'export': openExportModal(); break;
                 case 'toggle': await toggleStudent(id); break;
                 case 'notes': if (canWrite()) window.openStudentNotes?.(id); break;
                 case 'paz': await window.generatePazYSalvo?.(id); break;
@@ -2137,6 +2432,14 @@
         .su-code { background:#fef3c7; color:#92400e; padding:0.1rem 0.45rem; border-radius:6px; font-family:monospace; font-weight:800; letter-spacing:0.06em; border:1px solid #fcd34d; }
         .su-dp2 { width:64px; padding:0.25rem; text-align:center; border-radius:4px; font-weight:800; border:1px solid #d1d5db; color:#7c3aed; background:#faf5ff; }
         .su-dp2-zero { border:2px solid #6d28d9; color:#fff; background:#7c3aed; }
+        .su-att { margin-bottom:0.6rem; font-size:0.86rem; color:#374151; }
+        .su-att-g { margin-bottom:0.45rem; }
+        .su-att-chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:0.3rem; }
+        .su-att-c { border-radius:6px; padding:0.1rem 0.4rem; font-size:0.74rem; font-weight:700; white-space:nowrap; border:1px solid transparent; }
+        .su-att-yes { background:#dcfce7; color:#166534; border-color:#86efac; }
+        .su-att-short { background:#fef3c7; color:#92400e; border-color:#fcd34d; }
+        .su-att-no { background:#fee2e2; color:#991b1b; border-color:#fca5a5; }
+        .su-att-out { background:#f3f4f6; color:#9ca3af; border-color:#e5e7eb; font-weight:500; }
         .su-notes { display:flex; flex-direction:column; gap:0.35rem; }
         .su-noteitem { background:#f9fafb; border:1px solid var(--su-border); border-radius:6px; padding:0.4rem 0.6rem; font-size:0.85rem; }
         .su-row-between { display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.6rem; }
@@ -2286,6 +2589,7 @@
                             </select>
                             <span id="suCount" class="su-muted" style="font-size:0.78rem;white-space:nowrap;"></span>
                         </div>
+                        ${isOwnerAccount() ? `<button type="button" class="su-btn" data-su="export" style="background:#0f766e;width:100%;margin-top:0.5rem;" title="Solo lo ve la cuenta admin@ciudadbilingue.com">📤 Extraer listas</button>` : ''}
                         <select id="suBucket" class="su-input" style="margin-top:0.5rem;" title="Condiciones de cobro (misma regla que Cobros en tutorbox.app)"></select>
                         <label class="su-muted" style="display:flex;gap:0.35rem;align-items:center;font-size:0.8rem;margin-top:0.35rem;">
                             <input type="checkbox" id="suHideSent"${SU.hideSent ? ' checked' : ''}> ocultar enviados hoy
@@ -2352,6 +2656,6 @@
     };
 
     // exposed for the console / reviewer
-    window.StudentsUnified = { refresh, ensureLoaded, liftModals, stopLift,
-        receipts: { suggestMonths, receiptChecks, loadReceipts, SCHOOL_ACCOUNTS } };
+    window.StudentsUnified = { refresh, ensureLoaded, liftModals, stopLift, openReceiptFor,
+        receipts: { suggestMonths, receiptChecks, receiptUsage, loadReceipts, SCHOOL_ACCOUNTS } };
 })();

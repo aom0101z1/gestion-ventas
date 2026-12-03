@@ -462,6 +462,9 @@ async recordPayment(studentId, paymentData) {
             date: window.getColombiaDateTime(), // Use Colombia timezone
             registeredBy: window.FirebaseData.currentUser?.uid,
             notes: paymentData.notes || '',
+            // «Mixto» = two records (cash + transfer): this id ties them together (it was built
+            // by processPayment but never stored, so nothing could tell they were one payment)
+            ...(paymentData.mixedGroupId ? { mixedGroupId: paymentData.mixedGroupId } : {}),
             // Additional items
             lineItems: paymentData.lineItems || [],
             matriculaAmount: paymentData.matriculaAmount || 0,
@@ -4201,7 +4204,8 @@ window.showPaymentModal = function(studentId) {
     if (!student) return;
     
     window.currentStudentId = studentId; // Store for use in other functions
-    
+    window._payReceipt = null; // 📎 the comprobante of THIS payment (set by «📎 Comprobante» right after the modal opens)
+
     // Remove any existing modal first
     const existingModal = document.getElementById('paymentModal');
     if (existingModal) existingModal.remove();
@@ -4304,8 +4308,90 @@ window.confirmPaymentSummary = function(info) {
     });
 };
 
+// ─────────────── 📎 Comprobante obligatorio en transferencias (fundador, 3 Dic 2026) ───────────────
+// "Sí estoy de acuerdo con los comprobantes obligatorios de ahora en adelante": una transferencia solo
+// se registra con su comprobante leído y guardado (📎 Comprobante en Estudiantes unificado, que abre
+// este mismo formulario ya lleno). Recepción queda bloqueada sin él; administración puede seguir, con
+// aviso. El servidor (TutorBox crmWatch) marca en el correo del dueño toda transferencia sin comprobante,
+// así que saltarse esta pantalla no esconde nada.
+window.isPaymentReceiptAdmin = function() {
+    if (typeof window.isStudentMoneyAdmin === 'function') return !!window.isStudentMoneyAdmin();
+    return !!window.PaymentExceptionsManager?.isExceptionsAdmin?.();
+};
+
+/**
+ * @param {string} studentId
+ * @param {number} transferPart  what is being registered as transfer (0 = no transfer in this payment)
+ * @returns {{ok: boolean, error: string, warnings: string[], receipt: object|null}}
+ */
+window.checkPaymentReceipt = function(studentId, transferPart) {
+    const out = { ok: true, error: '', warnings: [], receipt: null };
+    if (!(Number(transferPart) > 0)) return out;
+    const cop = (n) => '$' + (Number(n) || 0).toLocaleString('es-CO');
+    const rc = window._payReceipt && window._payReceipt.studentId === studentId ? window._payReceipt : null;
+    const admin = window.isPaymentReceiptAdmin();
+    if (!rc) {
+        if (admin) out.warnings.push('Transferencia SIN comprobante. Como administración puedes seguir, pero queda sin respaldo.');
+        else { out.ok = false; out.error = 'Las transferencias se registran con el comprobante. Usa el botón «📎 Subir comprobante».'; }
+        return out;
+    }
+    out.receipt = rc;
+    const usable = Number(rc.usable ?? rc.amount) || 0;
+    if (usable > 0 && transferPart > usable) {
+        const msg = `El comprobante ${rc.usable != null && rc.usable < rc.amount ? `tiene disponibles ${cop(usable)}` : `es por ${cop(usable)}`} y vas a registrar ${cop(transferPart)} por transferencia.`;
+        if (admin) out.warnings.push(msg + ' Revisa el valor.');
+        else { out.ok = false; out.error = msg + ' No se puede registrar más de lo que muestra el comprobante.'; }
+    } else if (usable > 0 && transferPart < usable) {
+        out.warnings.push(`El comprobante es por ${cop(usable)} y registras ${cop(transferPart)} por transferencia. Si el resto es de otro pago (un hermano, otro mes), regístralo con el mismo comprobante.`);
+    }
+    return out;
+};
+
+/** The box under «Método de Pago»: comprobante ready / needed. Safe to call any time the modal is open. */
+window.paintPaymentReceiptBox = function(studentId, errorText) {
+    const sel = document.getElementById('payMethod');
+    if (!sel) return;
+    const sid = studentId || window.currentStudentId;
+    let box = document.getElementById('payReceiptBox');
+    const needs = sel.value === 'Transferencia' || sel.value === 'Mixto';
+    if (!needs) { if (box) box.remove(); return; }
+    if (!box) {
+        box = document.createElement('div');
+        box.id = 'payReceiptBox';
+        box.className = 'form-group';
+        (sel.closest('.form-group') || sel).insertAdjacentElement('afterend', box);
+    }
+    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const cop = (n) => '$' + (Number(n) || 0).toLocaleString('es-CO');
+    const rc = window._payReceipt && window._payReceipt.studentId === sid ? window._payReceipt : null;
+    const btn = `<button type="button" class="btn btn-primary" style="background:#0e7490;border-color:#0e7490;margin-top:0.5rem;" onclick="openReceiptFromPayment('${esc(sid)}')">📎 Subir comprobante</button>`;
+    if (rc) {
+        box.style.cssText = 'background:#ecfdf5;border:2px solid #10b981;border-radius:8px;padding:0.75rem 1rem;color:#065f46;';
+        box.innerHTML = `<b>📎 Comprobante listo:</b> ${esc(rc.provider || '')} · ref ${esc(rc.reference || '—')} · ${cop(rc.amount)}${rc.usable != null && rc.usable < rc.amount ? ` (disponibles ${cop(rc.usable)})` : ''}`;
+    } else if (window.isPaymentReceiptAdmin()) {
+        box.style.cssText = 'background:#f8fafc;border:1px dashed #94a3b8;border-radius:8px;padding:0.75rem 1rem;color:#475569;';
+        box.innerHTML = `<b>📎 Sin comprobante.</b> Como administración puedes registrar la transferencia sin él; queda marcada sin respaldo.<br>${btn}`;
+    } else {
+        box.style.cssText = 'background:#fef3c7;border:2px solid #f59e0b;border-radius:8px;padding:0.75rem 1rem;color:#78350f;';
+        box.innerHTML = `<b>📎 Falta el comprobante.</b> ${esc(errorText || 'Una transferencia solo se puede registrar con el comprobante (la captura de Nequi o Bancolombia).')}<br>
+            <span style="font-size:0.88rem;">Pulsa el botón, sube la imagen y el formulario se llena solo.</span><br>${btn}`;
+    }
+};
+
+/** From the payment form: close it and open the comprobante reader for the same student. */
+window.openReceiptFromPayment = function(studentId) {
+    const open = window.StudentsUnified && window.StudentsUnified.openReceiptFor;
+    if (typeof open !== 'function') {
+        window.showNotification('❌ El lector de comprobantes no cargó. Recarga la página (Ctrl+F5) e intenta de nuevo.', 'error');
+        return;
+    }
+    window.closePaymentModal();
+    open(studentId);
+};
+
 window.toggleBankOptions = function() {
     const method = document.getElementById('payMethod').value;
+    try { window.paintPaymentReceiptBox(window.currentStudentId); } catch (e) { console.warn('Comprobante (aviso):', e); }
     const bankGroup = document.getElementById('bankGroup');
     const mixedGroup = document.getElementById('mixedPaymentGroup');
 
@@ -5303,6 +5389,17 @@ async function processPayment(studentId) {
             }
         }
 
+        // 📎 Comprobante obligatorio en transferencias (3 Dic 2026) — recepción no pasa de aquí sin él
+        const transferPart = paymentMethod === 'Transferencia' ? totalAmount
+            : (paymentMethod === 'Mixto' ? mixedTransferAmount : 0);
+        const receiptCheck = window.checkPaymentReceipt(studentId, transferPart);
+        if (!receiptCheck.ok) {
+            window.showNotification('📎 ' + receiptCheck.error, 'error');
+            window.paintPaymentReceiptBox(studentId, receiptCheck.error);
+            document.getElementById('payReceiptBox')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            return;
+        }
+
         const paymentData = {
             selectedMonths: selectedMonths,
             totalAmount: totalAmount,
@@ -5371,6 +5468,8 @@ async function processPayment(studentId) {
                     });
                 }
             }
+            if (receiptCheck.receipt) how += ` · comprobante ref ${receiptCheck.receipt.reference || '—'}`;
+            receiptCheck.warnings.forEach(w => warnings.push(w));
             const pb = pricingMeta?.base;
             if (pb?.partial) warnings.push('Queda como ABONO: el mes no queda pago completo y el estudiante sigue con saldo pendiente.');
             if (pb?.manual && pb.listTotal > 0 && (baseAmount < pb.listTotal * 0.5 || baseAmount > pb.listTotal * 1.5)) {
