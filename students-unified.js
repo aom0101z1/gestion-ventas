@@ -1432,7 +1432,7 @@
         }
         renderRxBar();
         const list = filteredStudents();
-        const MAX = 300;
+        const MAX = 1000;
         // ➡ Siguiente: remember who followed the selected student if it just left the list (e.g. marked as sent)
         const ids = list.slice(0, MAX).map(s => s.id);
         if (SU.selectedId && !ids.includes(SU.selectedId) && SU.listIds.includes(SU.selectedId)) {
@@ -1447,7 +1447,7 @@
             return;
         }
         const rowOf = (id) => { const e = SU.cobros?.byId?.get(id); return e && e.type === 'row' ? e.r : null; };
-        box.innerHTML = list.slice(0, MAX).map(s => {
+        box.innerHTML = list.slice(0, MAX).map((s, rowIdx) => {
             const st = statusOf(s);
             const inactive = s.status === 'inactive';
             const groups = groupsOf(s);
@@ -1468,7 +1468,7 @@
                 return `
                 <button type="button" class="su-item${s.id === SU.selectedId ? ' su-item-on' : ''}" data-su="pick" data-id="${esc(s.id)}">
                     <div class="su-item-top">
-                        <span class="su-item-name">${esc(s.nombre || '(sin nombre)')}</span>
+                        <span class="su-item-name"><span class="su-item-n">${rowIdx + 1}.</span> ${esc(s.nombre || '(sin nombre)')}</span>
                         <span style="display:flex;gap:0.3rem;align-items:center;flex-shrink:0;">${rxChip(s.id)}</span>
                     </div>
                     <div class="su-item-sub">
@@ -1481,7 +1481,7 @@
                 <button type="button" class="su-item${s.id === SU.selectedId ? ' su-item-on' : ''}${inactive ? ' su-item-off' : ''}"
                         data-su="pick" data-id="${esc(s.id)}">
                     <div class="su-item-top">
-                        <span class="su-item-name">${esc(s.nombre || '(sin nombre)')}</span>
+                        <span class="su-item-name"><span class="su-item-n">${rowIdx + 1}.</span> ${esc(s.nombre || '(sin nombre)')}</span>
                         <span style="display:flex;gap:0.3rem;align-items:center;flex-shrink:0;">${sentMark}${chip}</span>
                     </div>
                     <div class="su-item-sub">
@@ -2800,6 +2800,7 @@
         .su-rx-pick:hover { border-color:#6366f1; }
         .su-rx-pick.on { background:#4f46e5; border-color:#4f46e5; color:#fff; }
         .su-rx-stats { margin-top:0.55rem; font-size:0.8rem; color:#374151; line-height:1.4; }
+        .su-item-n { color:#9ca3af; font-size:0.74rem; font-weight:700; margin-right:0.15rem; }
         .su-att { margin-bottom:0.6rem; font-size:0.86rem; color:#374151; }
         .su-att-g { margin-bottom:0.45rem; }
         .su-att-chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:0.3rem; }
