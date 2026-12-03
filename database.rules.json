@@ -270,7 +270,10 @@
     },
     "paymentReceipts": {
       ".read": "auth != null",
-      ".indexOn": ["reference", "studentId"],
+      ".indexOn": [
+        "reference",
+        "studentId"
+      ],
       "$receiptId": {
         ".write": "auth != null && !data.exists() && newData.exists() && root.child('users').child(auth.uid).child('profile').child('role').val() !== 'ventas'",
         ".validate": "newData.hasChildren(['studentId','amount','at','readBy'])"
@@ -289,6 +292,24 @@
       ],
       "$requestId": {
         ".write": "(auth != null && newData.exists()) || root.child('users').child(auth.uid).child('profile').child('role').val() === 'admin' || root.child('users').child(auth.uid).child('profile').child('role').val() === 'director' || auth.token.email === 'admin@ciudadbilingue.com'"
+      }
+    },
+    "reactivacion": {
+      ".read": "auth != null",
+      "_config": {
+        ".write": "auth != null && (root.child('users').child(auth.uid).child('profile').child('role').val() === 'admin' || root.child('users').child(auth.uid).child('profile').child('role').val() === 'director' || auth.token.email === 'admin@ciudadbilingue.com')"
+      },
+      "$studentId": {
+        "decision": {
+          ".write": "(auth != null && (root.child('users').child(auth.uid).child('profile').child('role').val() === 'admin' || root.child('users').child(auth.uid).child('profile').child('role').val() === 'director' || auth.token.email === 'admin@ciudadbilingue.com')) || (auth != null && root.child('users').child(auth.uid).child('profile').child('role').val() !== 'ventas' && data.child('value').val() === 'contactar' && newData.child('value').val() === 'no_contactar')",
+          ".validate": "newData.hasChildren(['value','by','at']) && (newData.child('value').val() === 'contactar' || newData.child('value').val() === 'no_contactar') && newData.child('by').val() === auth.token.email"
+        },
+        "log": {
+          "$entryId": {
+            ".write": "auth != null && root.child('users').child(auth.uid).child('profile').child('role').val() !== 'ventas' && !data.exists() && newData.exists() && root.child('reactivacion').child($studentId).child('decision').child('value').val() === 'contactar'",
+            ".validate": "newData.hasChildren(['at','by','result']) && newData.child('by').val() === auth.token.email"
+          }
+        }
       }
     }
   }

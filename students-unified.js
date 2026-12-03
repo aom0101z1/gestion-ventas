@@ -146,6 +146,7 @@
         }
         if (reload || SU.sentDay !== today()) await loadSentLog();
         if (reload || SU.receipts === null) await loadReceipts();
+        if (reload || !RX.tried) await loadReact();
         if (!$('studentsUnifiedContainer')) return;
         SU.statusCache.clear();
         computeCobros();
@@ -1325,7 +1326,9 @@
     }
 
     function filteredStudents() {
-        const all = SU.bucket ? bucketStudents() : window.StudentManager.getStudents({ status: SU.status });
+        const all = SU.bucket ? bucketStudents()
+            : rxContactMode() ? contactStudents()
+            : window.StudentManager.getStudents({ status: SU.status });
         const q = SU.search.toLowerCase().trim();
         if (!q) return all;
         const qDigits = q.replace(/\D/g, '');
@@ -1419,6 +1422,15 @@
         }
         const hideBox = $('suHideSent');
         if (hideBox) hideBox.disabled = !SU.bucket;
+        const contact = rxContactMode();
+        if (contact) { const b = $('suBucket'); if (b) { b.disabled = true; b.title = 'La cobranza no aplica a la lista de inactivos por contactar'; } }
+        // the list needs its own permission in the database rules: until it is published the option stays off
+        const rxOpt = statusSel ? statusSel.querySelector('option[value="contact"]') : null;
+        if (rxOpt) {
+            rxOpt.disabled = !!RX.error && !contact;
+            rxOpt.textContent = RX.error ? '📞 Inactivos · contactar (falta activarla)' : '📞 Inactivos · contactar';
+        }
+        renderRxBar();
         const list = filteredStudents();
         const MAX = 300;
         // ➡ Siguiente: remember who followed the selected student if it just left the list (e.g. marked as sent)
@@ -1429,7 +1441,9 @@
         SU.listIds = ids;
         $('suCount').textContent = `${list.length} estudiante(s)`;
         if (!list.length) {
-            box.innerHTML = `<div class="su-empty">${SU.bucket ? '🎉 Nadie pendiente en este grupo de cobranza.' : 'No hay estudiantes con ese filtro.'}</div>`;
+            box.innerHTML = `<div class="su-empty">${SU.bucket ? '🎉 Nadie pendiente en este grupo de cobranza.'
+                : contact && !rxAdmin() && !rxInactive().some(s => rxDecision(s.id) === 'contactar') ? 'Administración todavía no ha aprobado a nadie para contactar.'
+                : contact ? 'Nadie en esta lista con ese filtro.' : 'No hay estudiantes con ese filtro.'}</div>`;
             return;
         }
         const rowOf = (id) => { const e = SU.cobros?.byId?.get(id); return e && e.type === 'row' ? e.r : null; };
@@ -1446,6 +1460,22 @@
                 chip = `<span class="su-chip su-b-${esc(b.key)}" title="${esc(b.label)}">${b.emoji} ${esc(b.short)}</span>`;
                 const sl = SU.sent[s.id];
                 if (sl) sentMark = `<span class="su-sent" title="Enviado por ${esc(sl.by || '')}">✓ ${esc(timeCO(sl.at))} ${CHANNEL_ICON[sl.channel] || ''}</span>`;
+            }
+            if (contact) {
+                // 📞 Inactivos · contactar: lo que importa es la decisión y el último contacto, no el cobro
+                const off = lastInactiveEntry(s);
+                const last = rxLast(s.id);
+                return `
+                <button type="button" class="su-item${s.id === SU.selectedId ? ' su-item-on' : ''}" data-su="pick" data-id="${esc(s.id)}">
+                    <div class="su-item-top">
+                        <span class="su-item-name">${esc(s.nombre || '(sin nombre)')}</span>
+                        <span style="display:flex;gap:0.3rem;align-items:center;flex-shrink:0;">${rxChip(s.id)}</span>
+                    </div>
+                    <div class="su-item-sub">
+                        Inactivo desde ${off ? fmtDate(off.date || off.changedAt) : '—'}${off && off.reason ? ' · ' + esc(String(off.reason).slice(0, 40)) : ''}
+                        ${last && last.next ? ` · <b>volver a llamar ${fmtDate(last.next)}</b>` : ''}
+                    </div>
+                </button>`;
             }
             return `
                 <button type="button" class="su-item${s.id === SU.selectedId ? ' su-item-on' : ''}${inactive ? ' su-item-off' : ''}"
@@ -1489,6 +1519,304 @@
         if (!h || !h.length) return null;
         const offs = h.filter(e => e && e.newStatus === 'inactive');
         return offs.length ? offs[offs.length - 1] : null;
+    }
+
+    // ───────────────────────── 📞 Inactivos · contactar (3 Dic 2026, fundador) ─────────────────────────
+    // "Una nueva pestaña INACTIVOS - CONTACTAR en la que él vaya poniendo información (contactado, notas,
+    // qué dijo), que me permita a mí como admin seleccionar a quiénes de estos inactivos se debe contactar."
+    // Datos (nodo propio, no toca la ficha):
+    //   reactivacion/{studentId}/decision = { value: 'contactar' | 'no_contactar', by, at, reason? }
+    //   reactivacion/{studentId}/log/{key} = { at, by, result, note?, next? }      (solo se agrega)
+    //   reactivacion/_config = { message, by, at }                                  (texto de WhatsApp)
+    // Reglas (probadas en emulador, 39 casos): solo administración decide y escribe el mensaje; recepción
+    // solo AGREGA contactos de los aprobados y puede pasar uno a «no contactar» — nunca al revés.
+    const RX = { data: null, error: null, tried: false, sub: '', year: '', pick: {}, armed: '' };
+    const RX_RESULTS = [
+        { key: 'interesado', label: '🙂 Interesado', color: '#166534', bg: '#dcfce7' },
+        { key: 'no_contesto', label: '📵 No contestó', color: '#92400e', bg: '#fef3c7' },
+        { key: 'no_interesa', label: '🙅 No le interesa', color: '#374151', bg: '#f3f4f6' },
+        { key: 'numero_equivocado', label: '❌ Número equivocado', color: '#374151', bg: '#f3f4f6' },
+        { key: 'no_escribir', label: '🚫 Pidió que no le escriban', color: '#991b1b', bg: '#fee2e2' }
+    ];
+    const RX_NOTE_REQUIRED = ['interesado', 'no_interesa'];
+    const RX_SUBS = [
+        { key: 'review', label: 'Sin revisar', admin: true, test: (st) => st === 'review' },
+        { key: 'pend', label: 'Por llamar', test: (st) => st === 'todo' || st === 'due' },
+        { key: 'nc', label: 'No contestaron', test: (st) => st === 'no_contesto' },
+        { key: 'int', label: 'Interesados', test: (st) => st === 'interesado' },
+        { key: 'done', label: 'Ya contactados', test: (st) => !['review', 'no', 'todo', 'due'].includes(st) },
+        { key: 'ok', label: 'Todos los aprobados', test: (st) => st !== 'review' && st !== 'no' },
+        { key: 'no', label: 'No contactar', admin: true, test: (st) => st === 'no' },
+        { key: 'all', label: 'Todos los inactivos', admin: true, test: () => true }
+    ];
+    const rxResult = (k) => RX_RESULTS.find(r => r.key === k) || { key: k, label: k || '—', color: '#374151', bg: '#f3f4f6' };
+    const rxAdmin = () => !isSales() && !!window.isStudentMoneyAdmin?.();
+    const rxEmail = () => window.FirebaseData?.currentUser?.email || '';
+    const rxContactMode = () => SU.status === 'contact';
+    const rxRec = (id) => (RX.data && RX.data[id]) || {};
+    const rxDecision = (id) => (rxRec(id).decision || {}).value || '';
+    const rxMessage = () => String((RX.data && RX.data._config && RX.data._config.message) || '').trim();
+    const rxOffDate = (s) => { const o = lastInactiveEntry(s); return o ? isoDay(o.date || o.changedAt) : ''; };
+    const rxInactive = () => window.StudentManager.getStudents({ status: 'inactive' }).filter(s => s.modalidad !== 'Prueba');
+    function rxLog(id) {
+        return Object.entries(rxRec(id).log || {}).map(([key, e]) => Object.assign({ key }, e)).filter(e => e && e.at)
+            .sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    }
+    const rxLast = (id) => { const l = rxLog(id); return l.length ? l[l.length - 1] : null; };
+    const rxDue = (id) => { const l = rxLast(id); return !!(l && l.next && l.next <= today()); };
+    /** review = sin revisar · no = no contactar · todo = por llamar · due = toca volver a llamar · o el resultado del último contacto */
+    function rxState(id) {
+        const d = rxDecision(id);
+        if (!d) return 'review';
+        if (d === 'no_contactar') return 'no';
+        const last = rxLast(id);
+        if (!last) return 'todo';
+        return rxDue(id) ? 'due' : last.result;
+    }
+
+    async function loadReact() {
+        RX.tried = true;
+        try {
+            const db = window.firebaseModules.database;
+            const snap = await db.get(db.ref(window.FirebaseData.database, 'reactivacion'));
+            RX.data = snap.val() || {};
+            RX.error = null;
+        } catch (e) {
+            console.warn('Estudiantes unificado — reactivacion (¿reglas sin publicar?):', e);
+            RX.data = RX.data || {};
+            RX.error = /permission/i.test(String(e.code || e.message)) ? 'falta publicar el permiso de esta lista' : (e.code || e.message || 'error');
+        }
+    }
+
+    /** La lista del modo «Inactivos · contactar». Recepción solo ve a los aprobados. */
+    function contactStudents() {
+        if (!RX.data) return [];
+        const admin = rxAdmin();
+        const base = rxInactive().filter(s => admin || rxDecision(s.id) === 'contactar');
+        const subs = RX_SUBS.filter(x => admin || !x.admin);
+        if (!subs.some(x => x.key === RX.sub)) RX.sub = admin && base.some(s => !rxDecision(s.id)) ? 'review' : 'pend';
+        const sub = subs.find(x => x.key === RX.sub);
+        return base
+            .filter(s => sub.test(rxState(s.id)))
+            .filter(s => !RX.year || rxOffDate(s).slice(0, 4) === RX.year)
+            .sort((a, b) => (Number(rxDue(b.id)) - Number(rxDue(a.id))) || rxOffDate(b).localeCompare(rxOffDate(a))
+                || String(a.nombre || '').localeCompare(String(b.nombre || ''), 'es'));
+    }
+
+    function rxChip(id) {
+        const st = rxState(id);
+        const fixed = { review: ['⬜ sin revisar', '#6b7280', '#f3f4f6'], no: ['🚫 no contactar', '#991b1b', '#fee2e2'],
+            todo: ['📞 por llamar', '#1d4ed8', '#dbeafe'], due: ['⏰ volver a llamar', '#b45309', '#fef3c7'] }[st];
+        const r = fixed || (() => { const x = rxResult(st); return [x.label, x.color, x.bg]; })();
+        return `<span class="su-chip" style="background:${r[2]};color:${r[1]};border-color:${r[1]}44;">${esc(r[0])}</span>`;
+    }
+
+    /** Filtros y botones del modo contactar (columna izquierda). */
+    function renderRxBar() {
+        const box = $('suRxBar');
+        if (!box) return;
+        if (!rxContactMode()) { box.innerHTML = ''; return; }
+        if (RX.error) { box.innerHTML = `<div class="su-note" style="margin-top:0.5rem;">Esta lista todavía no está disponible (${esc(RX.error)}).</div>`; return; }
+        const admin = rxAdmin();
+        const base = rxInactive().filter(s => admin || rxDecision(s.id) === 'contactar');
+        const states = base.map(s => rxState(s.id));
+        const n = (f) => states.filter(f).length;
+        const years = [...new Set(base.map(s => rxOffDate(s).slice(0, 4)).filter(Boolean))].sort().reverse();
+        const subs = RX_SUBS.filter(x => admin || !x.admin);
+        const count = filteredStudents().length;
+        const bulk = (v, label, bg) => `<button type="button" class="su-btn" style="background:${bg};flex:1;font-size:0.76rem;padding:0.4rem 0.3rem;" data-su="rxBulk" data-v="${v}"${count ? '' : ' disabled'}>${RX.armed === v ? `¿Seguro? Sí, a los ${count}` : `${label} ${count}`}</button>`;
+        box.innerHTML = `
+            <div class="su-rx-stats">📞 <b>${n(x => x !== 'review' && x !== 'no')}</b> aprobados · <b>${n(x => x === 'todo' || x === 'due')}</b> por llamar · <b>${n(x => x === 'interesado')}</b> interesados${admin ? ` · <b>${n(x => x === 'review')}</b> sin revisar` : ''}</div>
+            <div style="display:flex;gap:0.4rem;margin-top:0.4rem;">
+                <select id="suRxSub" class="su-input" style="flex:1;min-width:0;">${subs.map(x => `<option value="${x.key}"${x.key === RX.sub ? ' selected' : ''}>${esc(x.label)} (${n(x.test)})</option>`).join('')}</select>
+                <select id="suRxYear" class="su-input" style="width:5.4rem;" title="Año en que se retiró"><option value="">Año</option>${years.map(y => `<option value="${y}"${y === RX.year ? ' selected' : ''}>${y}</option>`).join('')}</select>
+            </div>
+            ${admin ? `
+            <div style="display:flex;gap:0.4rem;margin-top:0.4rem;">
+                ${bulk('contactar', '✅ Aprobar los', '#16a34a')}
+                ${bulk('no_contactar', '🚫 No contactar los', '#b91c1c')}
+            </div>
+            <div class="su-muted" style="font-size:0.74rem;margin-top:0.2rem;">Los botones marcan a todos los de la lista de abajo (usa el buscador y los filtros para escoger).</div>
+            <button type="button" class="su-linkbtn" data-su="rxMsg" style="margin-top:0.3rem;">✏️ Mensaje de WhatsApp de la promoción${rxMessage() ? '' : ' — falta escribirlo'}</button>` : ''}`;
+    }
+
+    function rxHello(s) {
+        const first = (v) => { const w = String(v || '').trim().split(/\s+/)[0] || ''; return w ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : ''; };
+        const minor = Number(s.edad) > 0 && Number(s.edad) < 18 && String(s.acudiente || '').trim();
+        return minor
+            ? { name: first(s.acudiente), student: first(s.nombre), who: `El mensaje va para ${s.acudiente} (acudiente)` }
+            : { name: first(s.nombre), student: first(s.nombre), who: 'El mensaje va para el estudiante' };
+    }
+    function rxText(s) {
+        const h = rxHello(s);
+        return rxMessage().replace(/\{saludo\}/gi, h.name).replace(/\{estudiante\}/gi, h.student);
+    }
+    function rxWaLink(s) {
+        const text = rxText(s);
+        const phone = exportPhones(s).find(p => /^3\d{9}$/.test(p));
+        return text && phone ? `https://wa.me/57${phone}?text=${encodeURIComponent(text)}` : '';
+    }
+
+    /** Tarjeta de la ficha: decisión (administración), registro del contacto (recepción) e historial. */
+    function renderReact(s) {
+        if (s.status !== 'inactive' || s.modalidad === 'Prueba' || !RX.data || RX.error) return '';
+        const admin = rxAdmin();
+        const dec = rxRec(s.id).decision || null;
+        const d = dec ? dec.value : '';
+        if (!admin && !d && !rxContactMode()) return ''; // recepción: nada que mostrar hasta que administración decida
+        const log = rxLog(s.id).slice().reverse();
+        const last = log[0] || null;
+        const who = (v) => esc(String(v || '').split('@')[0]);
+        const head = `<div class="su-rx-head"><b>📞 Reactivación</b> ${rxChip(s.id)}${dec ? ` <span class="su-muted" style="font-size:0.76rem;">${d === 'contactar' ? 'aprobado' : 'marcado'} por ${who(dec.by)} · ${fmtDate(dec.at)}${dec.reason ? ' · ' + esc(dec.reason) : ''}</span>` : ''}</div>`;
+        const adminBar = admin ? `
+            <div class="su-rx-row">
+                <button type="button" class="su-btn" style="background:${d === 'contactar' ? '#9ca3af' : '#16a34a'};" data-su="rxDec" data-v="contactar"${d === 'contactar' ? ' disabled' : ''}>✅ Sí, que lo contacten</button>
+                <button type="button" class="su-btn" style="background:${d === 'no_contactar' ? '#9ca3af' : '#b91c1c'};" data-su="rxDec" data-v="no_contactar"${d === 'no_contactar' ? ' disabled' : ''}>🚫 No contactar</button>
+                <input id="suRxReason" class="su-input" style="flex:1;min-width:11rem;" maxlength="160" placeholder="Motivo, si es «no contactar» (opcional)">
+                ${d ? '<button type="button" class="su-linkbtn" data-su="rxDec" data-v="">quitar la marca</button>' : ''}
+            </div>` : '';
+        let body = '';
+        if (!d) body = admin ? '' : '<div class="su-muted" style="margin-top:0.4rem;">Administración aún no ha decidido si se contacta a este estudiante.</div>';
+        else if (d === 'no_contactar') body = '<div class="su-warn" style="margin-top:0.5rem;">🚫 No se debe contactar a este estudiante.</div>';
+        else if (canWrite()) {
+            const pick = RX.pick[s.id] || '';
+            const wa = rxWaLink(s);
+            const waTip = wa ? 'Abre WhatsApp con el mensaje de la promoción ya escrito'
+                : (rxMessage() ? 'La ficha no tiene un celular válido' : 'Administración aún no ha escrito el mensaje de la promoción');
+            body = `
+            <div class="su-rx-row" style="margin-top:0.6rem;">
+                <button type="button" class="su-btn" style="background:#22c55e;" data-su="rxWa"${wa ? '' : ' disabled'} title="${esc(waTip)}">💬 WhatsApp con el mensaje</button>
+                <span class="su-muted" style="font-size:0.8rem;">${esc(wa ? rxHello(s).who : waTip)}</span>
+            </div>
+            <div style="margin-top:0.65rem;font-weight:700;font-size:0.88rem;">Después de escribirle o llamarlo, ¿qué pasó?</div>
+            <div class="su-rx-row" id="suRxPicks">
+                ${RX_RESULTS.map(r => `<button type="button" class="su-rx-pick${pick === r.key ? ' on' : ''}" data-su="rxPick" data-v="${r.key}">${esc(r.label)}</button>`).join('')}
+            </div>
+            <textarea id="suRxNote" class="su-input" rows="2" maxlength="600" style="margin-top:0.4rem;width:100%;" placeholder="¿Qué dijo? (obligatorio si está interesado o si no le interesa)"></textarea>
+            <div class="su-rx-row" style="margin-top:0.4rem;">
+                <label class="su-muted" style="font-size:0.82rem;">Volver a llamar el <input type="date" id="suRxNext" class="su-input" style="width:auto;display:inline-block;" min="${esc(today())}"></label>
+                <button type="button" class="su-btn" style="background:#4f46e5;" data-su="rxSave">💾 Guardar contacto</button>
+                <span id="suRxMsg" style="font-size:0.84rem;font-weight:600;"></span>
+            </div>
+            ${last && last.result === 'interesado' ? `<div class="su-note" style="margin-top:0.5rem;">🙂 Está interesado. ${admin ? 'Para reactivarlo usa el botón «Activar» de arriba.' : 'Avísale a administración para reactivarlo y matricularlo.'}</div>` : ''}`;
+        }
+        const hist = log.length ? `
+            <div style="margin-top:0.65rem;font-weight:700;font-size:0.88rem;">Contactos (${log.length})</div>
+            <div class="su-notes">${log.slice(0, 10).map(e => { const r = rxResult(e.result); return `
+                <div class="su-noteitem"><div><span class="su-chip" style="background:${r.bg};color:${r.color};border-color:${r.color}44;">${esc(r.label)}</span> ${esc(e.note || '')}</div>
+                    <div class="su-muted" style="font-size:0.75rem;">${who(e.by)} · ${fmtDateTime(e.at)}${e.next ? ` · volver a llamar el ${fmtDate(e.next)}` : ''}</div></div>`; }).join('')}</div>` : '';
+        return `<div class="su-rx" id="suRxCard">${head}${adminBar}${body}${hist}</div>`;
+    }
+
+    /** Después de marcar o guardar, si el estudiante salió de la lista filtrada, pasa al siguiente. */
+    function rxAfterChange(id, prevIds) {
+        RX.armed = '';
+        renderList();
+        if (rxContactMode() && id && !SU.listIds.includes(id)) {
+            const i = prevIds.indexOf(id);
+            const nextId = prevIds.slice(i + 1).concat(prevIds.slice(0, Math.max(i, 0)).reverse()).find(x => SU.listIds.includes(x));
+            if (nextId) { selectStudent(nextId); return; }
+        }
+        renderFicha();
+    }
+
+    /** Solo administración. value = 'contactar' | 'no_contactar' | '' (quitar la marca). */
+    async function rxSetDecision(ids, value, reason) {
+        if (!rxAdmin() || !ids.length || !RX.data) return;
+        const db = window.firebaseModules.database;
+        const at = new Date().toISOString();
+        const by = rxEmail();
+        const updates = {};
+        ids.forEach(id => { updates[`${id}/decision`] = value ? Object.assign({ value, by, at }, reason ? { reason: String(reason).slice(0, 160) } : {}) : null; });
+        const prevIds = SU.listIds.slice();
+        try {
+            await db.update(db.ref(window.FirebaseData.database, 'reactivacion'), updates);
+            ids.forEach(id => {
+                const rec = RX.data[id] || (RX.data[id] = {});
+                if (value) rec.decision = updates[`${id}/decision`]; else delete rec.decision;
+            });
+            notify(value === 'contactar' ? `✅ ${ids.length === 1 ? 'Aprobado' : ids.length + ' aprobados'} para contactar`
+                : value === 'no_contactar' ? `🚫 ${ids.length === 1 ? 'Marcado' : ids.length + ' marcados'} como no contactar` : 'Marca quitada', 'success');
+        } catch (e) {
+            console.error('reactivacion — decisión:', e);
+            notify('❌ No se pudo guardar la decisión: ' + (e.code || e.message || e), 'error');
+        }
+        rxAfterChange(ids.length === 1 ? ids[0] : SU.selectedId, prevIds);
+    }
+
+    /** Recepción (y administración): agrega un contacto. «Pidió que no le escriban» lo pasa a no contactar. */
+    async function rxSaveContact(id) {
+        const s = window.StudentManager.students.get(id);
+        const say = (t, ok) => { const el = $('suRxMsg'); if (el) { el.textContent = t; el.style.color = ok ? '#166534' : '#b91c1c'; } };
+        if (!s || !canWrite() || !RX.data) return;
+        if (rxDecision(id) !== 'contactar') { say('Este estudiante no está aprobado para contactar.'); return; }
+        const result = RX.pick[id];
+        if (!result) { say('Elige primero qué pasó (uno de los botones).'); return; }
+        const note = String($('suRxNote')?.value || '').trim();
+        if (RX_NOTE_REQUIRED.includes(result) && note.length < 4) { say('Escribe en pocas palabras qué dijo.'); $('suRxNote')?.focus(); return; }
+        const nextRaw = String($('suRxNext')?.value || '');
+        const next = /^\d{4}-\d{2}-\d{2}$/.test(nextRaw) && nextRaw >= today() ? nextRaw : '';
+        const at = new Date().toISOString();
+        const by = rxEmail();
+        const entry = Object.assign({ at, by, result }, note ? { note: note.slice(0, 600) } : {}, next ? { next } : {});
+        const key = `C${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const updates = { [`log/${key}`]: entry };
+        if (result === 'no_escribir') updates.decision = { value: 'no_contactar', by, at, reason: 'Pidió que no le escriban' };
+        const prevIds = SU.listIds.slice();
+        try {
+            const db = window.firebaseModules.database;
+            await db.update(db.ref(window.FirebaseData.database, `reactivacion/${id}`), updates);
+            const rec = RX.data[id] || (RX.data[id] = {});
+            (rec.log || (rec.log = {}))[key] = entry;
+            if (updates.decision) rec.decision = updates.decision;
+            delete RX.pick[id];
+            notify(`📞 Contacto guardado · ${s.nombre || ''} · ${rxResult(result).label}`, 'success');
+            rxAfterChange(id, prevIds);
+        } catch (e) {
+            console.error('reactivacion — contacto:', e);
+            say('❌ No se guardó: ' + (e.code || e.message || e));
+        }
+    }
+
+    function openRxMessageModal() {
+        if (!rxAdmin()) return;
+        $('suRxMsgModal')?.remove();
+        const el = document.createElement('div');
+        el.id = 'suRxMsgModal';
+        el.className = 'su-card-modal';
+        el.innerHTML = `
+            <div class="su-card-box" role="dialog" aria-label="Mensaje de la promoción" style="max-width:560px;display:block;padding:1.25rem;">
+                <div class="su-row-between" style="align-items:flex-start;">
+                    <h3 style="margin:0;font-size:1.1rem;">✏️ Mensaje de WhatsApp para los inactivos</h3>
+                    <button type="button" class="su-linkbtn" data-m="close" title="Cerrar" style="font-size:1.2rem;color:#6b7280;">✕</button>
+                </div>
+                <p class="su-muted" style="font-size:0.85rem;margin:0.35rem 0 0.6rem;">Es el texto que se abre en WhatsApp cuando recepción pulsa «💬 WhatsApp con el mensaje». Escribe <b>{saludo}</b> donde va el nombre de la persona (el acudiente, si el estudiante es menor) y <b>{estudiante}</b> donde va el nombre del estudiante. Solo administración lo puede cambiar.</p>
+                <textarea id="suRxMsgText" class="su-input" rows="7" maxlength="900" style="width:100%;" placeholder="Hola {saludo}, te escribimos de Ciudad Bilingüe…">${esc(rxMessage())}</textarea>
+                <div class="su-card-actions" style="margin-top:0.6rem;">
+                    <button type="button" class="su-btn" style="background:#16a34a;" data-m="save">💾 Guardar mensaje</button>
+                    <button type="button" class="su-btn" style="background:#6b7280;" data-m="close">Cerrar</button>
+                </div>
+                <div id="suRxMsgNote" class="su-card-msg"></div>
+            </div>`;
+        el.addEventListener('click', async (e) => {
+            if (e.target === el) { el.remove(); return; }
+            const b = e.target.closest('[data-m]');
+            if (!b) return;
+            if (b.dataset.m === 'close') { el.remove(); return; }
+            const message = String($('suRxMsgText')?.value || '').trim();
+            const note = $('suRxMsgNote');
+            try {
+                const db = window.firebaseModules.database;
+                const cfg = { message, by: rxEmail(), at: new Date().toISOString() };
+                await db.set(db.ref(window.FirebaseData.database, 'reactivacion/_config'), cfg);
+                RX.data._config = cfg;
+                if (note) { note.textContent = message ? '✅ Mensaje guardado.' : '✅ Mensaje borrado: el botón de WhatsApp queda apagado.'; note.className = 'su-card-msg su-card-msg-ok'; }
+                renderList(); renderFicha();
+            } catch (err) {
+                if (note) { note.textContent = '❌ No se guardó: ' + (err.code || err.message || err); note.className = 'su-card-msg su-card-msg-err'; }
+            }
+        });
+        document.body.appendChild(el);
     }
 
     // ───────────────────────── 📤 Extraer listas (3 Dic 2026, fundador) ─────────────────────────
@@ -1855,6 +2183,7 @@
                     <button type="button" class="su-btn" style="background:#6b7280;" data-su="refresh" title="Vuelve a leer estudiantes y pagos desde la base de datos">↻ Recargar</button>
                 </div>
                 ${sales ? '<div class="su-note">Vista de solo lectura para el rol de ventas.</div>' : ''}
+                ${renderReact(s)}
                 ${renderCobranza(s)}
 
                 <div class="su-cols">
@@ -2339,6 +2668,29 @@
                 case 'edit': if (id) await openEdit(id); break;
                 case 'new': await openEdit(null); break;
                 case 'export': openExportModal(); break;
+                // ── 📞 Inactivos · contactar ──
+                case 'rxDec': await rxSetDecision([id], el.dataset.v || '', String($('suRxReason')?.value || '').trim()); break;
+                case 'rxBulk': { // dos toques: el primero pregunta, el segundo marca a todos los de la lista
+                    const v = el.dataset.v;
+                    if (RX.armed !== v) { RX.armed = v; renderRxBar(); break; }
+                    await rxSetDecision(filteredStudents().map(x => x.id), v, '');
+                    break;
+                }
+                case 'rxPick': {
+                    RX.pick[id] = el.dataset.v;
+                    document.querySelectorAll('#suRxPicks .su-rx-pick').forEach(b => b.classList.toggle('on', b.dataset.v === el.dataset.v));
+                    const m = $('suRxMsg');
+                    if (m) m.textContent = '';
+                    break;
+                }
+                case 'rxSave': await rxSaveContact(id); break;
+                case 'rxWa': {
+                    const st = window.StudentManager.students.get(id);
+                    const link = st ? rxWaLink(st) : '';
+                    if (link) window.open(link, '_blank', 'noopener');
+                    break;
+                }
+                case 'rxMsg': openRxMessageModal(); break;
                 case 'toggle': await toggleStudent(id); break;
                 case 'notes': if (canWrite()) window.openStudentNotes?.(id); break;
                 case 'paz': await window.generatePazYSalvo?.(id); break;
@@ -2432,6 +2784,13 @@
         .su-code { background:#fef3c7; color:#92400e; padding:0.1rem 0.45rem; border-radius:6px; font-family:monospace; font-weight:800; letter-spacing:0.06em; border:1px solid #fcd34d; }
         .su-dp2 { width:64px; padding:0.25rem; text-align:center; border-radius:4px; font-weight:800; border:1px solid #d1d5db; color:#7c3aed; background:#faf5ff; }
         .su-dp2-zero { border:2px solid #6d28d9; color:#fff; background:#7c3aed; }
+        .su-rx { border:2px solid #93c5fd; background:#f8fbff; border-radius:10px; padding:0.75rem 0.9rem; margin:0.6rem 0; font-size:0.88rem; color:#1f2937; }
+        .su-rx-head { display:flex; flex-wrap:wrap; gap:0.4rem; align-items:center; }
+        .su-rx-row { display:flex; flex-wrap:wrap; gap:0.4rem; align-items:center; margin-top:0.45rem; }
+        .su-rx-pick { border:2px solid #cbd5e1; background:#fff; color:#334155; border-radius:999px; padding:0.35rem 0.75rem; font-size:0.84rem; font-weight:700; cursor:pointer; }
+        .su-rx-pick:hover { border-color:#6366f1; }
+        .su-rx-pick.on { background:#4f46e5; border-color:#4f46e5; color:#fff; }
+        .su-rx-stats { margin-top:0.55rem; font-size:0.8rem; color:#374151; line-height:1.4; }
         .su-att { margin-bottom:0.6rem; font-size:0.86rem; color:#374151; }
         .su-att-g { margin-bottom:0.45rem; }
         .su-att-chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:0.3rem; }
@@ -2566,6 +2925,7 @@
         SU.statusCache.clear();
         await loadSentLog();
         await loadReceipts();
+        await loadReact(); // 📞 Inactivos · contactar (one small read; if its permission is not published the option stays off)
         computeCobros();
         const last = lsGet(LS_LAST);
         SU.selectedId = last && window.StudentManager.students.has(last) ? last : null;
@@ -2586,10 +2946,12 @@
                                 <option value="active"${SU.status === 'active' ? ' selected' : ''}>Activos</option>
                                 <option value="inactive"${SU.status === 'inactive' ? ' selected' : ''}>Inactivos</option>
                                 <option value="all"${SU.status === 'all' ? ' selected' : ''}>Todos</option>
+                                <option value="contact"${SU.status === 'contact' ? ' selected' : ''}>📞 Inactivos · contactar</option>
                             </select>
                             <span id="suCount" class="su-muted" style="font-size:0.78rem;white-space:nowrap;"></span>
                         </div>
                         ${isOwnerAccount() ? `<button type="button" class="su-btn" data-su="export" style="background:#0f766e;width:100%;margin-top:0.5rem;" title="Solo lo ve la cuenta admin@ciudadbilingue.com">📤 Extraer listas</button>` : ''}
+                        <div id="suRxBar"></div>
                         <select id="suBucket" class="su-input" style="margin-top:0.5rem;" title="Condiciones de cobro (misma regla que Cobros en tutorbox.app)"></select>
                         <label class="su-muted" style="display:flex;gap:0.35rem;align-items:center;font-size:0.8rem;margin-top:0.35rem;">
                             <input type="checkbox" id="suHideSent"${SU.hideSent ? ' checked' : ''}> ocultar enviados hoy
@@ -2608,7 +2970,20 @@
         container.addEventListener('change', (e) => {
             if (e.target.id === 'suStatus') {
                 SU.status = e.target.value;
-                lsSet(LS_STATUS, SU.status);
+                RX.armed = '';
+                if (SU.status === 'contact') {
+                    // 📞 lista aparte: sin filtro de cobranza, y no se recuerda como vista inicial
+                    SU.bucket = '';
+                    const b = $('suBucket');
+                    if (b) b.value = '';
+                } else {
+                    lsSet(LS_STATUS, SU.status);
+                }
+                renderList();
+                renderFicha();
+            } else if (e.target.id === 'suRxSub' || e.target.id === 'suRxYear') {
+                if (e.target.id === 'suRxSub') RX.sub = e.target.value; else RX.year = e.target.value;
+                RX.armed = '';
                 renderList();
             } else if (e.target.id === 'suYear') {
                 SU.year = parseInt(e.target.value, 10) || new Date().getFullYear();
