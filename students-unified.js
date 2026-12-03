@@ -1100,16 +1100,18 @@
         let img = { imagePath: null, imageUrl: null, tbxImagePath: RC.imageRef || null };
         if (!img.tbxImagePath) try {
             // older reader without server-side storage: keep the image in the CRM's own Storage.
-            // 20 s at most — the Storage SDK retries for minutes when the bucket does not answer.
+            // 8 s at most — the Storage SDK retries for minutes when the bucket does not answer.
             img = Object.assign(await Promise.race([
                 uploadReceiptImage(s.id),
-                new Promise((_, reject) => setTimeout(() => reject(new Error('el almacenamiento no respondió en 20 s')), 20000))
+                new Promise((_, reject) => setTimeout(() => reject(new Error('el almacenamiento no respondió en 8 s')), 8000))
             ]), { tbxImagePath: null });
         } catch (e) {
             console.warn('Comprobante — Storage:', e);
-            if (!confirm('No se pudo guardar la imagen del comprobante (¿Storage o sus reglas sin publicar?).\n\n¿Continuar con el pago sin guardar la imagen?')) {
+            // Plain words (3 Dic 2026): the old text spoke of "Storage o sus reglas", people stopped there and a
+            // payment stayed unregistered. The data read from the comprobante is kept with the payment either way.
+            if (!confirm('No se pudo guardar la IMAGEN del comprobante, pero puedes seguir.\n\nLos datos que se leyeron (referencia, valor, fecha y quién pagó) SÍ quedan guardados con el pago. Conserva la captura en WhatsApp.\n\nPulsa ACEPTAR para seguir y registrar el pago.')) {
                 RC.busy = false; btn.disabled = false; btn.textContent = '✅ Registrar pago con estos datos';
-                rcMsg('❌ Imagen no guardada: ' + (e.code || e.message || e), 'err');
+                rcMsg('El pago NO se registró. Pulsa otra vez «Registrar pago con estos datos» y, en la pregunta, elige Aceptar.', 'err');
                 return;
             }
         }
