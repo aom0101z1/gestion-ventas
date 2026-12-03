@@ -1328,7 +1328,9 @@
     function filteredStudents() {
         const all = SU.bucket ? bucketStudents()
             : rxContactMode() ? contactStudents()
-            : window.StudentManager.getStudents({ status: SU.status });
+            // COATS (programa de la empresa) tiene su propio filtro y no se mezcla con los inactivos de la escuela
+            : SU.status === 'coats' ? window.StudentManager.getStudents({ status: 'all' }).filter(isCoats)
+            : window.StudentManager.getStudents({ status: SU.status }).filter(s => SU.status !== 'inactive' || !isCoats(s));
         const q = SU.search.toLowerCase().trim();
         if (!q) return all;
         const qDigits = q.replace(/\D/g, '');
@@ -2956,6 +2958,7 @@
                                 <option value="active"${SU.status === 'active' ? ' selected' : ''}>Activos</option>
                                 <option value="inactive"${SU.status === 'inactive' ? ' selected' : ''}>Inactivos</option>
                                 <option value="all"${SU.status === 'all' ? ' selected' : ''}>Todos</option>
+                                <option value="coats"${SU.status === 'coats' ? ' selected' : ''}>COATS (empresa)</option>
                                 <option value="contact"${SU.status === 'contact' ? ' selected' : ''}>📞 Inactivos · contactar</option>
                             </select>
                             <span id="suCount" class="su-muted" style="font-size:0.78rem;white-space:nowrap;"></span>
