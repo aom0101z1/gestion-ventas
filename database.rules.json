@@ -306,7 +306,7 @@
         },
         "log": {
           "$entryId": {
-            ".write": "auth != null && root.child('users').child(auth.uid).child('profile').child('role').val() !== 'ventas' && !data.exists() && newData.exists() && root.child('reactivacion').child($studentId).child('decision').child('value').val() === 'contactar'",
+            ".write": "!data.exists() && newData.exists() && ((auth != null && (root.child('users').child(auth.uid).child('profile').child('role').val() === 'admin' || root.child('users').child(auth.uid).child('profile').child('role').val() === 'director' || auth.token.email === 'admin@ciudadbilingue.com')) || (auth != null && root.child('users').child(auth.uid).child('profile').child('role').val() !== 'ventas' && root.child('reactivacion').child($studentId).child('decision').child('value').val() === 'contactar'))",
             ".validate": "newData.hasChildren(['at','by','result']) && newData.child('by').val() === auth.token.email"
           }
         }
