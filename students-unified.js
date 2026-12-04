@@ -1337,7 +1337,8 @@
         if (!q) return all;
         const qDigits = q.replace(/\D/g, '');
         return all.filter(s => {
-            const hay = [s.nombre, s.loginCode, s.numDoc, s.grupo, s.grupo2, s.correo, s.acudiente,
+            const off = s.status === 'inactive' ? lastInactiveEntry(s) : null; // motivo del retiro: «curso terminado», «se fue debiendo»…
+            const hay = [s.nombre, s.loginCode, s.numDoc, s.grupo, s.grupo2, s.correo, s.acudiente, off && off.reason, off && off.notes,
                 ...groupsOf(s).map(g => groupText(g))]
                 .map(v => String(v ?? '').toLowerCase());
             if (hay.some(v => v.includes(q))) return true;
@@ -1456,6 +1457,7 @@
             const inactive = s.status === 'inactive';
             // 🚫 marcado por administración: sigue viéndose inactivo, pero en morado y con NO CONTACTAR (3 Dic 2026)
             const nc = inactive && rxDecision(s.id) === 'no_contactar';
+            const fin = nc && rxFinished(s.id);
             const groups = groupsOf(s);
             let chip = `<span class="su-chip" style="background:${esc(st.color)}1a;color:${esc(st.color)};border-color:${esc(st.color)}55;"
                               title="Estado del mes actual según Pagos (usa DP1)">${esc(st.icon || '')} ${esc(st.status)}</span>`;
@@ -1467,13 +1469,14 @@
                 const sl = SU.sent[s.id];
                 if (sl) sentMark = `<span class="su-sent" title="Enviado por ${esc(sl.by || '')}">✓ ${esc(timeCO(sl.at))} ${CHANNEL_ICON[sl.channel] || ''}</span>`;
             }
-            if (nc && !SU.bucket) chip = '<span class="su-chip su-chip-nc" title="Administración marcó: no contactar">🚫 NO CONTACTAR</span>';
+            if (nc && !SU.bucket) chip = fin ? '<span class="su-chip su-chip-fin" title="Ya terminó el curso: no se le ofrece el mismo curso">🎓 YA TERMINÓ</span>'
+                : '<span class="su-chip su-chip-nc" title="Administración marcó: no contactar">🚫 NO CONTACTAR</span>';
             if (contact) {
                 // 📞 Inactivos · contactar: lo que importa es la decisión y el último contacto, no el cobro
                 const off = lastInactiveEntry(s);
                 const last = rxLast(s.id);
                 return `
-                <button type="button" class="su-item${s.id === SU.selectedId ? ' su-item-on' : ''}${nc ? ' su-item-nc' : ''}" data-su="pick" data-id="${esc(s.id)}">
+                <button type="button" class="su-item${s.id === SU.selectedId ? ' su-item-on' : ''}${fin ? ' su-item-fin' : nc ? ' su-item-nc' : ''}" data-su="pick" data-id="${esc(s.id)}">
                     <div class="su-item-top">
                         <span class="su-item-name"><span class="su-item-n">${rowIdx + 1}.</span> ${esc(s.nombre || '(sin nombre)')}</span>
                         <span style="display:flex;gap:0.3rem;align-items:center;flex-shrink:0;">${rxChip(s.id)}</span>
@@ -1485,7 +1488,7 @@
                 </button>`;
             }
             return `
-                <button type="button" class="su-item${s.id === SU.selectedId ? ' su-item-on' : ''}${inactive ? ' su-item-off' : ''}${nc ? ' su-item-nc' : ''}"
+                <button type="button" class="su-item${s.id === SU.selectedId ? ' su-item-on' : ''}${inactive ? ' su-item-off' : ''}${fin ? ' su-item-fin' : nc ? ' su-item-nc' : ''}"
                         data-su="pick" data-id="${esc(s.id)}">
                     <div class="su-item-top">
                         <span class="su-item-name"><span class="su-item-n">${rowIdx + 1}.</span> ${esc(s.nombre || '(sin nombre)')}</span>
@@ -1495,7 +1498,7 @@
                         ${groups.length ? groups.map(groupChipShort).join(' · ') : '<span class="su-muted">Sin grupo</span>'}
                         · DP ${esc(s.diaPago || '—')}
                         · ${s.tipoPago === 'POR_HORAS' ? `${money(s.valorHora)}/h` : money(window.getStudentMonthlyTotal(s))}
-                        ${inactive ? ` · <b style="color:${nc ? '#6d28d9' : '#b91c1c'};">Inactivo</b>` : ''}
+                        ${inactive ? ` · <b style="color:${fin ? '#0f766e' : nc ? '#6d28d9' : '#b91c1c'};">Inactivo</b>` : ''}
                         ${SU.bucket && rowOf(s.id) ? ` · <b>${esc(dueShort(rowOf(s.id)))}</b>` : ''}
                     </div>
                 </button>`;
@@ -1551,9 +1554,10 @@
         { key: 'pend', label: 'Por llamar', test: (st) => st === 'todo' || st === 'due' },
         { key: 'nc', label: 'No contestaron', test: (st) => st === 'no_contesto' },
         { key: 'int', label: 'Interesados', test: (st) => st === 'interesado' },
-        { key: 'done', label: 'Ya contactados', test: (st) => !['review', 'no', 'todo', 'due'].includes(st) },
-        { key: 'ok', label: 'Todos los aprobados', test: (st) => st !== 'review' && st !== 'no' },
+        { key: 'done', label: 'Ya contactados', test: (st) => !['review', 'no', 'fin', 'todo', 'due'].includes(st) },
+        { key: 'ok', label: 'Todos los aprobados', test: (st) => !['review', 'no', 'fin'].includes(st) },
         { key: 'no', label: 'No contactar', admin: true, test: (st) => st === 'no' },
+        { key: 'fin', label: 'Ya terminaron el curso', admin: true, test: (st) => st === 'fin' },
         { key: 'all', label: 'Todos los inactivos', admin: true, test: () => true }
     ];
     const rxResult = (k) => RX_RESULTS.find(r => r.key === k) || { key: k, label: k || '—', color: '#374151', bg: '#f3f4f6' };
@@ -1562,6 +1566,10 @@
     const rxContactMode = () => SU.status === 'contact';
     const rxRec = (id) => (RX.data && RX.data[id]) || {};
     const rxDecision = (id) => (rxRec(id).decision || {}).value || '';
+    // 🎓 «Ya terminó el curso» (fundador, 4 Dic 2026): no se le vuelve a ofrecer el mismo curso, pero queda en su
+    // propia lista para ofrecerle otra cosa. Se guarda como no_contactar + kind:'termino' (mismas reglas: recepción
+    // no lo puede contactar ni cambiar), y la pantalla lo trata como un estado aparte.
+    const rxFinished = (id) => { const dc = rxRec(id).decision || {}; return dc.value === 'no_contactar' && dc.kind === 'termino'; };
     const rxMessage = () => String((RX.data && RX.data._config && RX.data._config.message) || '').trim();
     const rxOffDate = (s) => { const o = lastInactiveEntry(s); return o ? isoDay(o.date || o.changedAt) : ''; };
     // Fundador, 3 Dic 2026: "quita de la lista de inactivos a todos los estudiantes que sean de COATS" —
@@ -1578,7 +1586,7 @@
     function rxState(id) {
         const d = rxDecision(id);
         if (!d) return 'review';
-        if (d === 'no_contactar') return 'no';
+        if (d === 'no_contactar') return rxFinished(id) ? 'fin' : 'no';
         const last = rxLast(id);
         if (!last) return 'todo';
         return rxDue(id) ? 'due' : last.result;
@@ -1615,7 +1623,7 @@
 
     function rxChip(id) {
         const st = rxState(id);
-        const fixed = { review: ['⬜ sin revisar', '#6b7280', '#f3f4f6'], no: ['🚫 NO CONTACTAR', '#5b21b6', '#ede9fe'],
+        const fixed = { review: ['⬜ sin revisar', '#6b7280', '#f3f4f6'], no: ['🚫 NO CONTACTAR', '#5b21b6', '#ede9fe'], fin: ['🎓 YA TERMINÓ', '#0f766e', '#ccfbf1'],
             todo: ['📞 por llamar', '#1d4ed8', '#dbeafe'], due: ['⏰ volver a llamar', '#b45309', '#fef3c7'] }[st];
         const r = fixed || (() => { const x = rxResult(st); return [x.label, x.color, x.bg]; })();
         return `<span class="su-chip" style="background:${r[2]};color:${r[1]};border-color:${r[1]}44;">${esc(r[0])}</span>`;
@@ -1636,7 +1644,7 @@
         const count = filteredStudents().length;
         const bulk = (v, label, bg) => `<button type="button" class="su-btn" style="background:${bg};flex:1;font-size:0.76rem;padding:0.4rem 0.3rem;" data-su="rxBulk" data-v="${v}"${count ? '' : ' disabled'}>${RX.armed === v ? `¿Seguro? Sí, a los ${count}` : `${label} ${count}`}</button>`;
         box.innerHTML = `
-            <div class="su-rx-stats">📞 <b>${n(x => x !== 'review' && x !== 'no')}</b> aprobados · <b>${n(x => x === 'todo' || x === 'due')}</b> por llamar · <b>${n(x => x === 'interesado')}</b> interesados${admin ? ` · <b>${n(x => x === 'review')}</b> sin revisar` : ''}</div>
+            <div class="su-rx-stats">📞 <b>${n(x => !['review', 'no', 'fin'].includes(x))}</b> aprobados · <b>${n(x => x === 'todo' || x === 'due')}</b> por llamar · <b>${n(x => x === 'interesado')}</b> interesados${admin ? ` · <b>${n(x => x === 'fin')}</b> ya terminaron · <b>${n(x => x === 'review')}</b> sin revisar` : ''}</div>
             <div style="display:flex;gap:0.4rem;margin-top:0.4rem;">
                 <select id="suRxSub" class="su-input" style="flex:1;min-width:0;">${subs.map(x => `<option value="${x.key}"${x.key === RX.sub ? ' selected' : ''}>${esc(x.label)} (${n(x.test)})</option>`).join('')}</select>
                 <select id="suRxYear" class="su-input" style="width:5.4rem;" title="Año en que se retiró"><option value="">Año</option>${years.map(y => `<option value="${y}"${y === RX.year ? ' selected' : ''}>${y}</option>`).join('')}</select>
@@ -1645,6 +1653,9 @@
             <div style="display:flex;gap:0.4rem;margin-top:0.4rem;">
                 ${bulk('contactar', '✅ Aprobar los', '#16a34a')}
                 ${bulk('no_contactar', '🚫 No contactar los', '#b91c1c')}
+            </div>
+            <div style="display:flex;margin-top:0.4rem;">
+                ${bulk('termino', '🎓 Ya terminaron el curso los', '#0f766e')}
             </div>
             <div class="su-muted" style="font-size:0.74rem;margin-top:0.2rem;">Los botones marcan a todos los de la lista de abajo (usa el buscador y los filtros para escoger).</div>
             <button type="button" class="su-linkbtn" data-su="rxMsg" style="margin-top:0.3rem;">✏️ Mensaje de WhatsApp de la promoción${rxMessage() ? '' : ' — falta escribirlo'}</button>` : ''}`;
@@ -1673,6 +1684,7 @@
         const admin = rxAdmin();
         const dec = rxRec(s.id).decision || null;
         const d = dec ? dec.value : '';
+        const fin = rxFinished(s.id);
         if (!admin && !d && !rxContactMode()) return ''; // recepción: nada que mostrar hasta que administración decida
         const log = rxLog(s.id).slice().reverse();
         const last = log[0] || null;
@@ -1681,12 +1693,14 @@
         const adminBar = admin ? `
             <div class="su-rx-row">
                 <button type="button" class="su-btn" style="background:${d === 'contactar' ? '#9ca3af' : '#16a34a'};" data-su="rxDec" data-v="contactar"${d === 'contactar' ? ' disabled' : ''}>✅ Sí, que lo contacten</button>
-                <button type="button" class="su-btn" style="background:${d === 'no_contactar' ? '#9ca3af' : '#b91c1c'};" data-su="rxDec" data-v="no_contactar"${d === 'no_contactar' ? ' disabled' : ''}>🚫 No contactar</button>
-                <input id="suRxReason" class="su-input" style="flex:1;min-width:11rem;" maxlength="160" placeholder="Motivo, si es «no contactar» (opcional)">
+                <button type="button" class="su-btn" style="background:${d === 'no_contactar' && !fin ? '#9ca3af' : '#b91c1c'};" data-su="rxDec" data-v="no_contactar"${d === 'no_contactar' && !fin ? ' disabled' : ''}>🚫 No contactar</button>
+                <button type="button" class="su-btn" style="background:${fin ? '#9ca3af' : '#0f766e'};" data-su="rxDec" data-v="termino"${fin ? ' disabled' : ''} title="Ya terminó: no se le ofrece el mismo curso, queda en la lista «Ya terminaron» para ofrecerle otra cosa">🎓 Ya terminó el curso</button>
+                <input id="suRxReason" class="su-input" style="flex:1;min-width:11rem;" maxlength="160" placeholder="Motivo o nota (opcional)">
                 ${d ? '<button type="button" class="su-linkbtn" data-su="rxDec" data-v="">quitar la marca</button>' : ''}
             </div>` : '';
         let body = '';
         if (!d) body = admin ? '' : '<div class="su-muted" style="margin-top:0.4rem;">Administración aún no ha decidido si se contacta a este estudiante.</div>';
+        else if (fin) body = '<div class="su-fin-banner">🎓 YA TERMINÓ EL CURSO — no se le ofrece el mismo curso. Queda en la lista «Ya terminaron» para ofrecerle otra cosa más adelante.</div>';
         else if (d === 'no_contactar') body = '<div class="su-nc-banner">🚫 NO CONTACTAR — a este estudiante no se le escribe ni se le llama.</div>';
         else if (canWrite()) {
             const pick = RX.pick[s.id] || '';
@@ -1731,13 +1745,13 @@
     }
 
     /** Solo administración. value = 'contactar' | 'no_contactar' | '' (quitar la marca). */
-    async function rxSetDecision(ids, value, reason) {
+    async function rxSetDecision(ids, value, reason, kind) {
         if (!rxAdmin() || !ids.length || !RX.data) return;
         const db = window.firebaseModules.database;
         const at = new Date().toISOString();
         const by = rxEmail();
         const updates = {};
-        ids.forEach(id => { updates[`${id}/decision`] = value ? Object.assign({ value, by, at }, reason ? { reason: String(reason).slice(0, 160) } : {}) : null; });
+        ids.forEach(id => { updates[`${id}/decision`] = value ? Object.assign({ value, by, at }, kind ? { kind } : {}, reason ? { reason: String(reason).slice(0, 160) } : {}) : null; });
         const prevIds = SU.listIds.slice();
         try {
             await db.update(db.ref(window.FirebaseData.database, 'reactivacion'), updates);
@@ -1745,7 +1759,8 @@
                 const rec = RX.data[id] || (RX.data[id] = {});
                 if (value) rec.decision = updates[`${id}/decision`]; else delete rec.decision;
             });
-            notify(value === 'contactar' ? `✅ ${ids.length === 1 ? 'Aprobado' : ids.length + ' aprobados'} para contactar`
+            notify(kind === 'termino' ? `🎓 ${ids.length === 1 ? 'Marcado' : ids.length + ' marcados'}: ya terminó el curso`
+                : value === 'contactar' ? `✅ ${ids.length === 1 ? 'Aprobado' : ids.length + ' aprobados'} para contactar`
                 : value === 'no_contactar' ? `🚫 ${ids.length === 1 ? 'Marcado' : ids.length + ' marcados'} como no contactar` : 'Marca quitada', 'success');
         } catch (e) {
             console.error('reactivacion — decisión:', e);
@@ -1865,6 +1880,7 @@
             { key: 'inactive', label: 'Inactivos (ya no estudian, sin COATS)', rows: all.filter(s => s.status === 'inactive' && !isCoats(s)) },
             { key: 'active', label: 'Activos', rows: all.filter(s => s.status !== 'inactive') },
             { key: 'view', label: 'Lo que tengo filtrado en la lista ahora', rows: filteredStudents() },
+            { key: 'fin', label: 'Ya terminaron el curso (para ofrecerles otra cosa)', rows: all.filter(s => s.status === 'inactive' && rxFinished(s.id)) },
             { key: 'all', label: 'Todos', rows: all }
         ];
     }
@@ -1910,7 +1926,7 @@
             if (!list || !list.rows.length) { if (msg) { msg.textContent = 'Esa lista está vacía.'; msg.className = 'su-card-msg su-card-msg-warn'; } return; }
             const rows = list.rows.slice().sort((a, b2) => String(a.nombre || '').localeCompare(String(b2.nombre || ''), 'es'));
             if (b.dataset.ex === 'file') {
-                const name = `estudiantes-${key === 'inactive' ? 'inactivos' : key === 'active' ? 'activos' : key === 'view' ? 'filtrados' : 'todos'}-${today()}.csv`;
+                const name = `estudiantes-${key === 'inactive' ? 'inactivos' : key === 'active' ? 'activos' : key === 'view' ? 'filtrados' : key === 'fin' ? 'ya-terminaron' : 'todos'}-${today()}.csv`;
                 const url = URL.createObjectURL(new Blob([exportCsv(rows)], { type: 'text/csv;charset=utf-8' }));
                 const a = document.createElement('a');
                 a.href = url; a.download = name;
@@ -2177,7 +2193,7 @@
                         <h3 class="su-name">${esc(s.nombre || '(sin nombre)')}
                             <span class="su-chip" style="background:${inactive ? '#fee2e2' : '#d1fae5'};color:${inactive ? '#b91c1c' : '#065f46'};border-color:${inactive ? '#fecaca' : '#a7f3d0'};">
                                 ${inactive ? '❌ Inactivo' : '✅ Activo'}</span>
-                            ${inactive && rxDecision(s.id) === 'no_contactar' ? '<span class="su-chip su-chip-nc">🚫 NO CONTACTAR</span>' : ''}
+                            ${inactive && rxFinished(s.id) ? '<span class="su-chip su-chip-fin">🎓 YA TERMINÓ EL CURSO</span>' : inactive && rxDecision(s.id) === 'no_contactar' ? '<span class="su-chip su-chip-nc">🚫 NO CONTACTAR</span>' : ''}
                         </h3>
                         <div class="su-muted" style="font-size:0.8rem;">${esc(s.id)}${s.createdAt ? ' · registrado ' + fmtDate(s.createdAt) : ''}</div>
                         ${inactive && off ? `<div class="su-warn">Inactivo desde ${fmtDate(off.date || off.changedAt)}${off.reason ? ' · ' + esc(off.reason) : ''}${off.notes ? ' · ' + esc(off.notes) : ''}</div>` : ''}
@@ -2686,11 +2702,18 @@
                 case 'new': await openEdit(null); break;
                 case 'export': openExportModal(); break;
                 // ── 📞 Inactivos · contactar ──
-                case 'rxDec': await rxSetDecision([id], el.dataset.v || '', String($('suRxReason')?.value || '').trim()); break;
+                case 'rxDec': {
+                    const v = el.dataset.v || '';
+                    const why = String($('suRxReason')?.value || '').trim();
+                    if (v === 'termino') await rxSetDecision([id], 'no_contactar', why || 'Ya terminó el curso', 'termino');
+                    else await rxSetDecision([id], v, why);
+                    break;
+                }
                 case 'rxBulk': { // dos toques: el primero pregunta, el segundo marca a todos los de la lista
                     const v = el.dataset.v;
                     if (RX.armed !== v) { RX.armed = v; renderRxBar(); break; }
-                    await rxSetDecision(filteredStudents().map(x => x.id), v, '');
+                    if (v === 'termino') await rxSetDecision(filteredStudents().map(x => x.id), 'no_contactar', 'Ya terminó el curso', 'termino');
+                    else await rxSetDecision(filteredStudents().map(x => x.id), v, '');
                     break;
                 }
                 case 'rxPick': {
@@ -2810,6 +2833,9 @@
         .su-rx-stats { margin-top:0.55rem; font-size:0.8rem; color:#374151; line-height:1.4; }
         .su-item-nc { background:#f5f3ff !important; border-color:#c4b5fd !important; }
         .su-chip-nc { background:#ede9fe; color:#5b21b6; border-color:#c4b5fd; }
+        .su-item-fin { background:#f0fdfa !important; border-color:#5eead4 !important; }
+        .su-chip-fin { background:#ccfbf1; color:#0f766e; border-color:#5eead4; }
+        .su-fin-banner { margin-top:0.5rem; background:#ccfbf1; color:#115e59; border:1px solid #5eead4; border-radius:6px; padding:0.45rem 0.65rem; font-weight:700; }
         .su-nc-banner { margin-top:0.5rem; background:#ede9fe; color:#4c1d95; border:1px solid #c4b5fd; border-radius:6px; padding:0.45rem 0.65rem; font-weight:700; }
         .su-item-n { color:#9ca3af; font-size:0.74rem; font-weight:700; margin-right:0.15rem; }
         .su-att { margin-bottom:0.6rem; font-size:0.86rem; color:#374151; }
