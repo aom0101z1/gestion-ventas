@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Tu recibo · Ciudad Bilingüe</title>
+<!-- 5 Dec 2026 (fundador): botón «Descargar PDF» del mensaje de WhatsApp recibo_pago_v2. El enlace trae
+     ?r=<número de recibo>_<token>; el PDF vive en TutorBox Storage (crmRecibos/<número>.pdf) y esta página solo
+     lleva el navegador hasta él. No guarda ni muestra nada más. -->
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; font-family: Arial, sans-serif; background: #f5f5f5; color: #222; }
+  .card { background: #fff; border-top: 6px solid #E53E3E; border-radius: 10px; padding: 28px 24px; max-width: 360px; text-align: center; box-shadow: 0 4px 20px rgba(0,0,0,.08); }
+  h1 { font-size: 20px; color: #E53E3E; margin: 12px 0 6px; }
+  p { font-size: 15px; line-height: 1.45; margin: 8px 0; }
+  a.btn { display: inline-block; margin-top: 14px; background: #2B6CB0; color: #fff; text-decoration: none; padding: 12px 22px; border-radius: 8px; font-weight: bold; }
+  .small { font-size: 13px; color: #666; }
+</style>
+</head>
+<body>
+<div class="card">
+  <svg width="64" height="64" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="48" fill="#E53E3E"/><circle cx="50" cy="50" r="28" fill="#fff"/><rect x="0" y="40" width="100" height="20" fill="#2B6CB0"/><text x="50" y="54" font-family="Arial" font-size="8" font-weight="bold" fill="#fff" text-anchor="middle">CIUDAD BILINGÜE</text></svg>
+  <h1 id="t">Abriendo tu recibo…</h1>
+  <p id="m">Un momento, por favor.</p>
+  <a id="b" class="btn" href="#" hidden>Ver el recibo en PDF</a>
+  <p class="small">¿Dudas? Escríbenos al WhatsApp <a href="https://wa.me/573242973737">324 297 3737</a>.</p>
+</div>
+<script>
+(function () {
+  var r = new URLSearchParams(location.search).get('r') || '';
+  var m = r.match(/^(CB-\d{8}-\d{3}-\d+)_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/);
+  if (!m) {
+    document.getElementById('t').textContent = 'No encontramos el recibo';
+    document.getElementById('m').textContent = 'El enlace está incompleto. Pídenos el recibo de nuevo por WhatsApp.';
+    return;
+  }
+  var url = 'https://firebasestorage.googleapis.com/v0/b/tutorbox-4d7c9.firebasestorage.app/o/' +
+    encodeURIComponent('crmRecibos/' + m[1] + '.pdf') + '?alt=media&token=' + m[2];
+  var b = document.getElementById('b');
+  b.href = url; b.hidden = false;
+  document.getElementById('t').textContent = 'Recibo ' + m[1];
+  document.getElementById('m').textContent = 'Si no se abre solo, toca el botón.';
+  location.replace(url);
+})();
+</script>
+</body>
+</html>
