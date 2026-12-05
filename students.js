@@ -3291,6 +3291,10 @@ function buildPaidThisMonthIndex(records) {
     const year = now.getFullYear();
     const sums = {};
     const agreed = {}; // valor manual (año sin precio oficial): cubre el mes completo
+    // 🎓 de los MISMOS registros sale quién paga semestre (completo o en contados): la marca S
+    // deja de depender de que alguien escriba DP2 = 0 a mano (5 Dic 2026, semester-plan.js)
+    try { window._semIdxStudents = window.SemesterPlan ? window.SemesterPlan.buildIndex(records) : null; }
+    catch (e) { window._semIdxStudents = null; }
     for (const p of records) {
         if (!p || !p.studentId || p.status === 'cancelled') continue;
         if (String(p.month || '').toLowerCase() !== monthName) continue;
@@ -3315,9 +3319,27 @@ function buildPaidThisMonthIndex(records) {
  * OJO: `PaymentConfig` es un const de script en payments.js — se lee por su
  * nombre, no por `window.PaymentConfig` (que es undefined).
  */
+/**
+ * 🎓 Semestre según los PAGOS (semester-plan.js): 'S' = el periodo del semestre cubre este mes y
+ * los contados van al día · 'late' = hay un contado pasado de su fecha · null = no paga semestre.
+ */
+function pagoSemestre(student) {
+    const SP = window.SemesterPlan;
+    if (!SP || !student || !window._semIdxStudents) return null;
+    try {
+        const today = (window.getTodayInColombia && window.getTodayInColombia()) || new Date().toISOString().split('T')[0];
+        const now = SP.studentNow(window._semIdxStudents, student.id, today);
+        if (!now) return null;
+        if (now.overdue) return 'late';
+        return now.covered ? 'S' : null;
+    } catch (e) { return null; }
+}
+window.pagoSemestre = pagoSemestre;
+
 function pagoOKAutoExempt(student) {
-    // 🎓 DP2 = 0 → pagó el semestre: no se le cobra ni se le avisa.
-    if (student && Number(student.diaPago2) === 0 && student.diaPago2 !== null && student.diaPago2 !== '') return 'semestre';
+    // 🎓 DP2 = 0 → pagó el semestre: no se le cobra ni se le avisa (salvo un contado vencido).
+    if (student && Number(student.diaPago2) === 0 && student.diaPago2 !== null && student.diaPago2 !== '' &&
+        pagoSemestre(student) !== 'late') return 'semestre';
     if (student && student.tipoPago === 'POR_HORAS') return 'por horas';
     try {
         const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
@@ -3354,6 +3376,11 @@ function pagoMarcaManual(student) {
 function pagoMarcaAuto(student) {
     if (!student) return null;
     if (student.modalidad === 'Prueba') return 'T';
+    // 🎓 por los pagos: semestre al día → S aunque nadie haya puesto DP2 = 0; un contado vencido
+    // quita la S automática (la puesta a mano se respeta: pagoMarcaManual va antes)
+    const sem = pagoSemestre(student);
+    if (sem === 'late') return null;
+    if (sem === 'S') return 'S';
     if (student.tipoPago === 'SEMESTRAL') return 'S';
     if (Number(student.diaPago2) === 0 && student.diaPago2 !== null && student.diaPago2 !== '') return 'S';
     return null;
@@ -3375,6 +3402,7 @@ window.pagoEstadoMes = function(s) {
     if (marcaM) return { estado: marcaM, manual: true };
     const marcaA = pagoMarcaAuto(s);
     if (marcaA) return { estado: marcaA, manual: false };
+    if (pagoSemestre(s) === 'late') return { estado: 'pendiente', manual: false }; // 🎓 contado vencido
     if (pagoOKAutoExempt(s) || paid[s.id] === 'full') return { estado: 'okauto', manual: false };
     if (paid[s.id] === 'partial') return { estado: 'parcial', manual: false };
     return { estado: 'pendiente', manual: false };
@@ -3400,7 +3428,7 @@ window.paintPagoOK = function() {
                 label = 'S'; bg = strong ? '#7c3aed' : '#ede9fe'; color = strong ? '#fff' : '#5b21b6'; border = strong ? '#6d28d9' : '#ddd6fe';
                 title = strong
                     ? `SEMESTRE marcado a mano (${semestreKey()}): no entra al cobro mensual. Se vence solo al terminar el semestre. Clic para cambiar.`
-                    : 'Automático: paga por SEMESTRE (tipo de pago Semestral o DP2 = 0). Clic para marcar a mano.';
+                    : 'Automático: paga por SEMESTRE (por sus pagos de semestre, tipo de pago Semestral o DP2 = 0). Clic para marcar a mano.';
             } else {
                 label = 'T'; bg = strong ? '#ea580c' : '#ffedd5'; color = strong ? '#fff' : '#9a3412'; border = strong ? '#c2410c' : '#fed7aa';
                 title = strong
@@ -3419,6 +3447,9 @@ window.paintPagoOK = function() {
         } else if (manual === false) {
             label = 'No'; bg = '#dc2626'; color = '#fff'; border = '#b91c1c';
             title = 'Marcado a mano: SÍ recibe los avisos, aunque Pagos diga otra cosa. Clic para cambiar.';
+        } else if (pagoSemestre(s) === 'late') {
+            label = '🎓!'; bg = '#fee2e2'; color = '#b91c1c'; border = '#fecaca';
+            title = 'Paga semestre en contados y tiene un CONTADO VENCIDO: mira el plan en Pagos o en su ficha. Clic para marcar a mano.';
         } else if (exempt) {
             label = 'OK'; bg = '#d1fae5'; color = '#065f46'; border = '#a7f3d0';
             title = `Automático (${exempt}): no se le cobra este mes. Clic para marcar a mano.`;

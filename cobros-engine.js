@@ -17,6 +17,10 @@
  *   mes anterior sin pagar (y este mes al día o aún lejos) → prev
  *   acuerdoPago vigente (hasta ≥ hoy) y el mes sin cubrir → agreement
  *   partial = pagó algo (> 0) pero menos de lo esperado
+ *   🎓 SEMESTRE (5 Dic 2026, semester-plan.js): quien paga semestre (completo o en contados) NO se
+ *     cobra por mensualidad mientras el periodo del semestre cubra el mes, tenga o no DP2 = 0.
+ *     Se le cobra el CONTADO: 3–5 días antes remind · 1–2 soon · el día today · pasado el día late
+ *     (nunca «suspendida»: esa palabra es de la mensualidad). La fila lleva `semester`.
  * Dropped from the portal (TutorBox-only): users/roles (staff skip), paymentStatus
  * platform notices, the "inClass" text, cobrosLog in the TutorBox DB.
  * ========================================================================== */
@@ -122,6 +126,15 @@
         return Object.values(x);
     };
 
+    /** semester-plan.js when it is there (browser: window.SemesterPlan · Node: the file next to this one). */
+    function semesterLib() {
+        if (typeof globalThis !== 'undefined' && globalThis.SemesterPlan) return globalThis.SemesterPlan;
+        if (typeof module !== 'undefined' && module.exports && typeof require === 'function') {
+            try { return require('./semester-plan.js'); } catch (e) { return null; }
+        }
+        return null;
+    }
+
     /**
      * computeRows({ students, payments, exceptions, todayIso, holidays, isActive, isMonthRequired })
      *   students   array | Map | object of CRM student records
@@ -180,12 +193,48 @@
         const note = (s, reason, extra) => notes.push(Object.assign(
             { s, id: s.id, name: s.nombre || '', reason, label: SKIP_REASONS[reason] || reason }, extra || {}));
 
+        // 🎓 semester payments (semester-plan.js): o.semesters = a ready index, else built here
+        const SP = semesterLib();
+        let semIdx = null;
+        if (SP && o.semesters !== false) {
+            try { semIdx = o.semesters && typeof o.semesters === 'object' ? o.semesters : SP.buildIndex(o.payments); }
+            catch (e) { semIdx = null; }
+        }
+
         toArray(o.students).forEach(s => {
             if (!s || !s.id) return;
             if (!isActive(s)) return;
             const name = s.nombre || '';
             if (s.modalidad === 'Prueba') { note(s, 'prueba'); return; }
             if (s.tipoPago === 'POR_HORAS') { note(s, 'por_horas'); return; }
+
+            // 🎓 semester: a contado past its date is collected; a covered month has no mensualidad
+            const semNow = semIdx ? SP.studentNow(semIdx, s.id, todayIso) : null;
+            if (semNow && (semNow.overdue || semNow.covered)) {
+                const hasta0 = (s.acuerdoPago && s.acuerdoPago.hasta) || '';
+                const hasta0N = parseIso(hasta0);
+                const agreement0 = hasta0 && (hasta0N === null ? -1 : hasta0N) >= todayN
+                    ? { hasta: hasta0, nota: (s.acuerdoPago && s.acuerdoPago.nota) || '' } : null;
+                const semRow = (ev, part, bucket, diff) => rows.push({
+                    s, bucket: agreement0 ? 'agreement' : bucket, dueIso: part.due, diff,
+                    expected: part.amount, paidNow: 0, remaining: part.amount, partial: false,
+                    prevOwed: null, prevMonthName: null, agreement: agreement0, phone: waDigits(s.telefono),
+                    semester: { key: ev.key, name: ev.name, n: part.n, of: ev.of, amount: part.amount, total: ev.total, paid: ev.paid, balance: ev.balance }
+                });
+                if (semNow.overdue) {
+                    const ev = semNow.overdue, late = ev.overdue;
+                    semRow(ev, { n: late.n, amount: late.amount, due: late.since }, 'late', late.daysLate);
+                    return;
+                }
+                const ev = semNow.covered, nx = ev.next;
+                if (nx && nx.daysTo <= 5 && nx.daysTo >= 0) {
+                    semRow(ev, nx, nx.daysTo === 0 ? 'today' : (nx.daysTo <= 2 ? 'soon' : 'remind'), -nx.daysTo);
+                    return;
+                }
+                ok.push({ s, id: s.id, name, why: 'semestre', nextDueIso: nx ? nx.due : null, semester: ev });
+                return;
+            }
+
             const { day, semestre } = effectivePayDay(s);
             if (isHoliday(ty, mi)) {
                 ok.push({ s, id: s.id, name, why: 'vacaciones', nextDueIso: day ? isoOf(nextY, nextMi, Math.min(day, nextLast)) : null });
@@ -268,6 +317,24 @@
             : '';
         const date = longDate(r.dueIso);
         let body = '';
+        // 🎓 a contado of the semester: same moments, its own words (never «cuenta suspendida»)
+        if (r.semester) {
+            const q = r.semester;
+            const what = `el contado ${q.n} de tu semestre (${cop(q.amount)})`;
+            switch (r.bucket) {
+                case 'remind': body = `Te recordamos que ${what} vence el ${date}. Puedes pagarlo desde ya y seguir disfrutando de tus clases 😉`; break;
+                case 'soon': body = r.diff === -1
+                    ? `Mañana ${date} vence ${what}. Realiza tu pago para que sigas disfrutando de tus clases 😉`
+                    : `En 2 días (${date}) vence ${what}. Realiza tu pago para que sigas disfrutando de tus clases 😉`; break;
+                case 'today': body = `Hoy vence ${what}. Por favor realiza tu pago para que sigas disfrutando de tus clases 😉`; break;
+                case 'agreement': {
+                    const h = r.agreement && r.agreement.hasta ? longDate(r.agreement.hasta) : date;
+                    body = `Según el acuerdo con la academia, tienes plazo hasta el ${h} para pagar ${what}. Gracias por cumplirlo y seguir disfrutando de tus clases 😉`; break;
+                }
+                default: body = `Según nuestro registro, ${what} venció el ${date}. Por favor ponte al día para seguir disfrutando de tus clases con normalidad 🙏`;
+            }
+            return { whatsapp: `${intro}${body}${sig}`, body };
+        }
         switch (r.bucket) {
             case 'remind': body = `Te recordamos que tu mensualidad vence el ${date}${parcial}. Puedes pagar desde ya y seguir disfrutando de tus clases sin interrupciones 😉`; break;
             case 'soon': body = r.diff === -1

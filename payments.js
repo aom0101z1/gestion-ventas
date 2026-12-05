@@ -153,6 +153,42 @@ const PaymentConfig = {
 // era undefined y la regla de orden nunca saltaba las vacaciones (2 Dic 2026).
 window.PaymentConfig = PaymentConfig;
 
+// 🎓 Semestre completo o en contados (fundador, 5 Dic 2026). semester-plan.js lee ESTA tabla de
+// semestres (una sola fuente) y entiende un pago de semestre como un acuerdo: total + hasta 3
+// contados con valor y fecha. Los meses del periodo quedan cubiertos («Pagado», no «Parcial»).
+if (window.SemesterPlan) window.SemesterPlan.configure(PaymentConfig.semesters);
+
+/** Índice de pagos de semestre por estudiante. Se rehace si cambia el número de pagos o pasan 2 s. */
+window.getSemesterIndex = function() {
+    const SP = window.SemesterPlan, pm = window.PaymentManager;
+    if (!SP || !pm || !pm.payments) return {};
+    const c = window._semIdxCache, now = Date.now();
+    if (c && c.size === pm.payments.size && now - c.at < 2000) return c.idx;
+    const idx = SP.buildIndex(pm.payments);
+    window._semIdxCache = { idx, size: pm.payments.size, at: now };
+    return idx;
+};
+window.resetSemesterIndex = function() { window._semIdxCache = null; };
+
+/** Semestres de un estudiante HOY: { all, covered, overdue, upcoming } o null si nunca pagó semestre. */
+window.semesterNow = function(studentId) {
+    const SP = window.SemesterPlan;
+    if (!SP || !studentId) return null;
+    const today = (window.getTodayInColombia && window.getTodayInColombia()) || new Date().toISOString().split('T')[0];
+    try { return SP.studentNow(window.getSemesterIndex(), studentId, today); }
+    catch (e) { console.warn('Semestre: no se pudo leer el plan de', studentId, e); return null; }
+};
+
+/** El semestre (si hay) cuyo periodo cubre ese mes para ese estudiante. */
+window.semesterCovering = function(studentId, monthName, year) {
+    const SP = window.SemesterPlan;
+    if (!SP || !studentId) return null;
+    const mi = SP.MONTHS.indexOf(String(monthName || '').toLowerCase());
+    if (mi < 0) return null;
+    try { return SP.monthCover(window.getSemesterIndex(), studentId, Number(year), mi); }
+    catch (e) { return null; }
+};
+
 // Un pago con valor manual (año sin precio oficial) cubre el mes COMPLETO aunque el monto
 // sea distinto al de la ficha, salvo que se haya marcado "Abono / Pago parcial".
 window.isAgreedFullPayment = function(p) {
@@ -242,6 +278,18 @@ getPaymentStatus(student) {
     // 🧪 27 Oct 2026: un registro de Clase de prueba (modalidad Prueba, sin valor) no debe nada —
     // antes salía "Vencido 26d" porque solo miraba el día de pago.
     if (student.modalidad === 'Prueba') return { color: '#0ea5e9', status: '🧪 Prueba', icon: '🧪', trial: true };
+
+    // 🎓 Semestre (5 Dic 2026). Un contado pasado de su fecha manda sobre todo lo demás; si el
+    // periodo del semestre cubre este mes no hay mensualidad que cobrar: es «Pagado» (misma palabra
+    // que usan los resúmenes, el paz y salvo y los avisos), con el plan en `semester`.
+    const semNow = window.semesterNow ? window.semesterNow(student.id) : null;
+    if (semNow && semNow.overdue) {
+        const late = semNow.overdue.overdue;
+        return { color: '#ef4444', status: `Contado vencido ${late.daysLate}d`, icon: '🔴', semester: semNow.overdue, semesterOverdue: true };
+    }
+    if (semNow && semNow.covered) {
+        return { color: '#10b981', status: 'Pagado', icon: '🎓', semester: semNow.covered };
+    }
 
     if (!student.diaPago) return { color: '#6b7280', status: 'Sin fecha', icon: '❓' };
 
@@ -439,6 +487,95 @@ async recordMultiMonthPayment(studentId, paymentData) {
     }
 }
 
+// 🎓 Pago de SEMESTRE: completo o un contado (fundador, 5 Dic 2026).
+// Los registros (uno por mes, y por forma de pago si es Mixto) los arma semester-plan.js; aquí se
+// guardan en UNA sola escritura: o quedan todos los meses o ninguno (antes eran 5 escrituras
+// seguidas y un corte de conexión dejaba medio semestre). `data`:
+//   { key, tuition, semester: { total, of, n, plan }, money: [{ method, bank, amount, cesantiasFondo }],
+//     items: { total, lineItems, matriculaAmount, certificadoAmount, otroConcepto, otroAmount }, notes, pricing }
+async recordSemesterPayment(studentId, data) {
+    const SP = window.SemesterPlan;
+    if (!SP) throw new Error('semester-plan.js no está cargado');
+    const built = SP.buildRecords({
+        ts: Date.now(),
+        key: data.key,
+        studentId,
+        date: window.getColombiaDateTime(),
+        registeredBy: window.FirebaseData.currentUser?.uid || null,
+        notes: data.notes || '',
+        tuition: data.tuition,
+        semester: data.semester,
+        money: data.money,
+        items: data.items,
+        pricing: data.pricing || null
+    });
+    if (!built.ok) throw new Error(built.error);
+
+    const db = window.firebaseModules.database;
+    const updates = {};
+    built.records.forEach(r => { updates[`payments/${r.id}`] = r; });
+    await db.update(db.ref(window.FirebaseData.database), updates);
+
+    built.records.forEach(r => this.payments.set(r.id, r));
+    window.resetSemesterIndex?.();
+    const meta = SP.info(data.key);
+    const sem = window.getSemesterIndex()[studentId]?.[data.key];
+    const today = (window.getTodayInColombia && window.getTodayInColombia()) || new Date().toISOString().split('T')[0];
+    const after = sem ? SP.evaluate(sem, today) : null;
+    const texts = after ? SP.invoiceTexts(after, built.semester.n, built.semester.of) : { description: meta.name, note: '' };
+    console.log(`✅ Semester payment recorded: ${built.records.length} records · ${texts.description}`);
+
+    if (typeof window.logAudit === 'function') {
+        const student = window.StudentManager?.students.get(studentId);
+        const studentName = student?.nombre || 'Estudiante desconocido';
+        const cuota = built.semester.of > 1 ? `contado ${built.semester.n} de ${built.semester.of}` : 'pago completo';
+        await window.logAudit(
+            'Pago registrado',
+            'payment',
+            built.masterPaymentId,
+            `${studentName} - $${built.totalAmount.toLocaleString('es-CO')} - ${meta.name} · ${cuota}`,
+            {
+                after: {
+                    estudiante: studentName,
+                    montoTotal: built.totalAmount,
+                    tipoPago: 'academicSemester',
+                    periodo: meta.name,
+                    contado: cuota,
+                    valorSemestre: built.semester.total,
+                    pagadoDelSemestre: after ? after.paid : built.semester.paid,
+                    saldoDelSemestre: after ? after.balance : null,
+                    plan: built.semester.plan.map(pt => `contado ${pt.n}: $${pt.amount.toLocaleString('es-CO')} · ${pt.due}`).join(' | '),
+                    metodo: data.money.map(m => `${m.method}${m.bank ? ' ' + m.bank : ''} $${Number(m.amount).toLocaleString('es-CO')}`).join(' + '),
+                    banco: data.money.map(m => m.bank).filter(Boolean).join(', ')
+                }
+            }
+        );
+    }
+
+    setTimeout(() => { window.loadPaymentsTab(); }, 100);
+
+    return {
+        masterPaymentId: built.masterPaymentId,
+        payments: built.records,
+        totalAmount: built.totalAmount,
+        paymentType: 'academicSemester',
+        paymentPeriod: meta.name,
+        semester: built.semester,
+        semesterAfter: after,
+        semesterTexts: texts,
+        mixedDetails: data.money.length > 1 ? {
+            cashAmount: data.money.filter(m => m.method === 'Efectivo').reduce((a, m) => a + Number(m.amount), 0),
+            transferAmount: data.money.filter(m => m.method === 'Transferencia').reduce((a, m) => a + Number(m.amount), 0),
+            bank: (data.money.find(m => m.method === 'Transferencia') || {}).bank || ''
+        } : null,
+        lineItems: data.items?.lineItems || [],
+        matriculaAmount: data.items?.matriculaAmount || 0,
+        certificadoAmount: data.items?.certificadoAmount || 0,
+        otroConcepto: data.items?.otroConcepto || '',
+        otroAmount: data.items?.otroAmount || 0
+    };
+}
+
 
     
  // Record payment
@@ -533,19 +670,42 @@ async deletePayment(paymentId) {
         }
 
         const db = window.firebaseModules.database;
-
-        // Mark as cancelled in Firebase (instead of hard delete)
-        const ref = db.ref(window.FirebaseData.database, `payments/${paymentId}`);
-        await db.update(ref, {
+        const cancel = {
             status: 'cancelled',
             cancelledAt: window.getColombiaDateTime ? window.getColombiaDateTime() : new Date().toISOString(),
             cancelledBy: window.FirebaseData.currentUser?.email || 'admin'
-        });
+        };
+
+        // 🎓 Un pago de semestre del formato nuevo (lleva `semester`) son varios registros de UN
+        // mismo pago: se anulan todos juntos, en una sola escritura. Anular un solo mes dejaba el
+        // semestre con plata de menos y la factura anulada completa (5 Dic 2026).
+        const siblings = payment.semester && payment.masterPaymentId
+            ? Array.from(this.payments.values()).filter(p => p.masterPaymentId === payment.masterPaymentId && p.id !== paymentId)
+            : [];
+        if (siblings.length) {
+            const updates = {};
+            [payment, ...siblings].forEach(p => {
+                Object.entries(cancel).forEach(([k, v]) => { updates[`payments/${p.id}/${k}`] = v; });
+            });
+            await db.update(db.ref(window.FirebaseData.database), updates);
+            siblings.forEach(p => this.payments.delete(p.id));
+        } else {
+            // Mark as cancelled in Firebase (instead of hard delete)
+            const ref = db.ref(window.FirebaseData.database, `payments/${paymentId}`);
+            await db.update(ref, cancel);
+        }
 
         // Remove from in-memory Map so Pagos tab doesn't show it
         this.payments.delete(paymentId);
+        window.resetSemesterIndex?.();
+        if (siblings.length) {
+            // the audit line and the alert below speak of the whole payment, not of one month
+            payment.amount = [payment, ...siblings].reduce((a, p) => a + (Number(p.amount) || 0), 0);
+            payment.month = `${payment.paymentPeriod || 'semestre'} · el pago completo (${siblings.length + 1} registros)`;
+            payment.year = '';
+        }
 
-        console.log('🗑️ Payment cancelled:', paymentId);
+        console.log('🗑️ Payment cancelled:', paymentId, siblings.length ? `+ ${siblings.length} del mismo pago de semestre` : '');
 
         // Audit log
         if (typeof window.logAudit === 'function') {
@@ -1511,7 +1671,10 @@ const InvoiceGenerator = {
 
         // Build description based on payment type
         let description = '';
-        if (paymentResult.paymentPeriod.includes('Semestre')) {
+        if (paymentResult.semesterTexts) {
+            // 🎓 «Semestre 1 2027 (25 de enero a 30 de junio de 2027) · contado 1 de 3»
+            description = paymentResult.semesterTexts.description;
+        } else if (paymentResult.paymentPeriod.includes('Semestre')) {
             description = paymentResult.paymentPeriod;
         } else {
             const monthCount = paymentResult.payments.length;
@@ -1565,14 +1728,24 @@ const InvoiceGenerator = {
             items: invoiceItems,
             subtotal: paymentResult.totalAmount,
             total: paymentResult.totalAmount,
-            paymentMethod: paymentResult.payments[0].method,
-            bank: paymentResult.payments[0].bank,
-            observations: paymentResult.payments[0].notes || '',
+            paymentMethod: paymentResult.mixedDetails ? 'Mixto' : paymentResult.payments[0].method,
+            bank: paymentResult.mixedDetails ? paymentResult.mixedDetails.bank : paymentResult.payments[0].bank,
+            // 🎓 the receipt of a contado says what is left and when (plan of the semester)
+            observations: [paymentResult.semesterTexts?.note, String(paymentResult.payments[0].notes || '').replace(/^\[Pago Mixto[^\]]*\]\s*/, '')]
+                .filter(Boolean).join(' · '),
             printedAt: new Date().toISOString(),
             studentId: student.id,
             paymentType: paymentResult.paymentType,
-            coveredMonths: paymentResult.payments.map(p => `${p.month} ${p.year}`)
+            coveredMonths: [...new Set(paymentResult.payments.map(p => `${p.month} ${p.year}`))]
         };
+        if (paymentResult.mixedDetails) invoiceData.mixedDetails = paymentResult.mixedDetails;
+        if (paymentResult.semester) {
+            invoiceData.semester = {
+                key: paymentResult.semester.key, total: paymentResult.semester.total,
+                n: paymentResult.semester.n, of: paymentResult.semester.of,
+                balance: paymentResult.semesterAfter ? paymentResult.semesterAfter.balance : null
+            };
+        }
 
         // Save invoice
         await this.saveInvoice(invoiceData, student.id);
@@ -2342,6 +2515,11 @@ function renderPaymentTable(students) {
                                             </span>
                                         </div>
                                     ` : ''}
+                                    ${status.semester && window.SemesterPlan ? `
+                                        <div style="font-size: 0.75rem; color: ${status.semesterOverdue ? '#b91c1c' : '#6b7280'}; margin-top: 0.25rem; line-height: 1.3; max-width: 230px;">
+                                            ${window.SemesterPlan.describe(status.semester)}
+                                        </div>
+                                    ` : ''}
                                 </div>
                             </td>
                             <td style="padding: 0.75rem; text-align: center;">
@@ -2723,7 +2901,9 @@ window.paintPaymentMonthGrid = function() {
         const isPast = y < now.getFullYear() || (y === now.getFullYear() && mi < now.getMonth());
         let text = '', color = '#6b7280', bg = isPast ? '#f3f4f6' : 'white', border = '#e5e7eb';
         const ay = PaymentConfig.academicYears[y];
-        if (sid && window.isMonthTuitionCovered(sid, m, y)) {
+        if (sid && window.semesterCovering && window.semesterCovering(sid, m, y)) {
+            text = '🎓 semestre'; color = '#5b21b6'; bg = '#ede9fe'; border = '#c4b5fd';
+        } else if (sid && window.isMonthTuitionCovered(sid, m, y)) {
             text = '✓ ya tiene pago'; color = '#166534'; bg = '#dcfce7'; border = '#86efac';
         } else if (PaymentConfig.isHoliday(y, m)) {
             text = '🏖️ vacaciones'; color = '#1d4ed8';
@@ -2814,7 +2994,7 @@ function renderPaymentModal(student) {
                             <select id="paymentType" required onchange="handlePaymentTypeChange()">
                                 <option value="monthly">Mensual</option>
                                 <option value="trimester">Trimestre (3 meses)</option>
-                                <option value="academicSemester">Semestre Académico (Fechas fijas)</option>
+                                <option value="academicSemester">Semestre Académico (completo o en contados)</option>
                                 <option value="annual">Anual (12 meses)</option>
                                 <option value="twoSemesters">2 Semestres Académicos</option>
                             </select>
@@ -2826,9 +3006,14 @@ function renderPaymentModal(student) {
                         <label>Seleccionar Semestre Académico</label>
                         <select id="academicSemesterSelect" onchange="selectAcademicSemester()">
                             <option value="">Seleccionar...</option>
-                            ${PaymentConfig.semesterYears().map(y => `<option value="${y}-1">Semestre 1 ${y} (Feb-Jun)</option>
-                            <option value="${y}-2">Semestre 2 ${y} (Jul-Dic)</option>`).join('')}
+                            ${PaymentConfig.semesterYears().map(y => [1, 2].map(n => {
+                                const si = window.SemesterPlan ? window.SemesterPlan.info(`${y}-${n}`) : null;
+                                const span = si ? `${window.SemesterPlan.fmtDate(si.start).replace(/ \d{4}$/, '')} – ${window.SemesterPlan.fmtDate(si.end).replace(/ \d{4}$/, '')}` : (n === 1 ? 'Feb-Jun' : 'Jul-Dic');
+                                return `<option value="${y}-${n}">Semestre ${n} ${y} (${span})</option>`;
+                            }).join('')).join('')}
                         </select>
+                        <!-- 🎓 completo o en contados: lo pinta window.SemForm al elegir el semestre -->
+                        <div id="semPlanBox" style="display: none;"></div>
                     </div>
 
                     <!-- Two Semesters Year Selection (hidden by default) -->
@@ -3391,7 +3576,9 @@ window.handlePaymentTypeChange = function() {
         monthSelectionGroup.style.display = 'none';
         academicSemesterGroup.style.display = 'block';
         twoSemestersGroup.style.display = 'none';
-        installmentGroup.style.display = 'block';
+        // 🎓 los contados del semestre (valor y fecha de cada uno) van en SemForm, no en las
+        // «2 cuotas 50% / 3 cuotas 33%» de antes
+        installmentGroup.style.display = window.SemForm ? 'none' : 'block';
     } else {
         twoSemestersGroup.style.display = 'none';
         academicSemesterGroup.style.display = 'none';
@@ -3407,7 +3594,14 @@ window.handlePaymentTypeChange = function() {
             if (checkbox) checkbox.checked = true;
         }
     }
-    
+
+    // 🎓 leaving «Semestre Académico» closes its box; entering it starts clean
+    const instSel = document.getElementById('installmentOption');
+    if (instSel) instSel.value = '1';
+    const semSel = document.getElementById('academicSemesterSelect');
+    if (semSel) semSel.value = '';
+    if (window.SemForm) window.SemForm.hide();
+
     updateMonthSelection();
 };
 
@@ -3467,6 +3661,230 @@ window.updateMonthSelection = function() {
     } else {
         updateInstallmentAmounts();
     }
+
+    // 🎓 in a semester payment «Monto a pagar» is what enters TODAY (set by SemForm, not by the price list)
+    if (window.SemForm && window.SemForm.active()) window.SemForm.sync();
+};
+
+// ─────────────── 🎓 Semestre completo o en contados (fundador, 5 Dic 2026) ───────────────
+// "Agrega función para que el estudiante pueda pagar semestre completo o hasta 3 contados con
+//  valores variables." Al elegir el semestre aparece este recuadro:
+//   · semestre nuevo  → ¿completo, 2 o 3 contados? · valor total · valor y fecha de cada contado
+//   · ya tiene plan   → muestra el plan, cuánto lleva y cuánto paga hoy (el valor se puede cambiar)
+//   · ya está pago    → lo dice y no deja cobrar otra vez
+//   · semestre viejo  → lo ya pagado cuenta como contado 1 y se acuerda lo que falta
+// Las reglas (sumas, fechas, máximo 3) están en semester-plan.js; aquí solo se pinta y se lee.
+window.SemForm = {
+    st: null,
+
+    _el(id) { return document.getElementById(id); },
+    _today() { return (window.getTodayInColombia && window.getTodayInColombia()) || new Date().toISOString().split('T')[0]; },
+    _num(id) { return window.parseCurrencyValue(this._el(id)?.value) || 0; },
+    _cop(n) { return '$' + (Number(n) || 0).toLocaleString('es-CO'); },
+
+    active() {
+        return !!this.st && this._el('paymentType')?.value === 'academicSemester' && !!this._el('semPlanBox');
+    },
+
+    hide() {
+        this.st = null;
+        const box = this._el('semPlanBox');
+        if (box) { box.style.display = 'none'; box.innerHTML = ''; }
+        const base = this._el('payAmountBase');
+        if (base) { delete base.dataset.manualTyped; base.readOnly = false; base.style.background = ''; }
+        const partialLabel = this._el('partialPaymentCheck')?.closest('label');
+        if (partialLabel) partialLabel.style.display = '';
+    },
+
+    /** Official / suggested price of the semester for this student and whether it can be typed. */
+    _price() {
+        const PM = window.PricingManager;
+        const student = window.StudentManager?.students.get(window.currentStudentId);
+        const months = document.querySelectorAll('.month-checkbox:checked').length;
+        if (!PM || !PM.loaded || !student) return { value: 0, locked: false, manualYear: null };
+        const manualYear = PM.manualYearSelected();
+        const expected = PM.expectedBase(student, months);
+        if (manualYear || expected === null) return { value: expected || 0, locked: false, manualYear };
+        const sel = this._el('basePromoSelect');
+        const promo = sel?.value ? PM.promotions.get(sel.value) : null;
+        return { value: PM.promoPrice(expected, promo), locked: true, manualYear: null };
+    },
+
+    /** The semester was picked in the select (called by selectAcademicSemester). */
+    choose() {
+        const SP = window.SemesterPlan;
+        const key = this._el('academicSemesterSelect')?.value || '';
+        if (!SP || !key || !this._el('semPlanBox')) { this.hide(); return; }
+        const today = this._today();
+        const sem = window.getSemesterIndex()[window.currentStudentId]?.[key] || null;
+        const st = { key, info: SP.info(key), sem, today, mode: 'new', of: 1, prior: null, ev: null };
+        if (sem && sem.plan) {
+            st.ev = SP.evaluate(sem, today);
+            st.mode = st.ev.balance <= 0 ? 'paid' : 'next';
+        } else if (sem) {
+            st.ev = SP.evaluate(sem, today);
+            st.mode = 'legacy';
+            st.prior = { amount: Math.round(sem.paid), date: sem.groups[0]?.date || today };
+            st.of = 2;
+        }
+        this.st = st;
+        this.paint();
+    },
+
+    /** Draws the whole box (only when the structure changes: semester, number of contados). */
+    paint() {
+        const st = this.st, box = this._el('semPlanBox'), SP = window.SemesterPlan;
+        if (!st || !box) return;
+        const cop = this._cop;
+        // explicit widths: the form's own CSS stretches every input to 100 %
+        const inp = 'padding: 8px; border: 1px solid #c4b5fd; border-radius: 6px; font-size: 1rem; font-weight: 600; width: 150px; flex: none;';
+        const row = 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 0;';
+        const lab = 'min-width: 150px; font-weight: 600; margin: 0;';
+        const tomorrow = (() => { const d = new Date(st.today + 'T12:00:00'); d.setDate(d.getDate() + 1); return d.toISOString().slice(0, 10); })();
+        const money = (id, value, ro, title) => `<input type="text" id="${id}" inputmode="numeric" value="${value ? cop(value) : ''}" placeholder="$0" ${ro ? 'readonly tabindex="-1"' : ''}
+            ${title ? `title="${title}"` : ''} oninput="formatCurrencyInput(this); window.SemForm.recalc()" style="${inp}${ro ? ' background: #f3f4f6; color: #374151;' : ''}">`;
+        let html = `<div style="font-weight: 700; color: #5b21b6;">🎓 ${st.info.name} · ${st.info.period}</div>`;
+
+        if (st.mode === 'paid') {
+            html += `<div style="margin-top: 8px; padding: 10px; background: #dcfce7; border: 1px solid #86efac; border-radius: 6px; color: #166534; font-weight: 600;">
+                ✅ Este semestre ya está pago completo (${cop(st.ev.total)}). No hay saldo por cobrar.</div>
+                <div style="margin-top: 6px; font-size: 0.85rem; color: #6b7280;">Si hoy paga otra cosa (matrícula, libro, otro semestre), cambia el tipo de pago o el semestre.</div>`;
+        } else if (st.mode === 'next') {
+            const ev = st.ev;
+            html += `<div style="margin-top: 6px; font-size: 0.92rem; color: #374151;">Plan en <b>${ev.of} contado${ev.of === 1 ? '' : 's'}</b> · total <b>${cop(ev.total)}</b> · pagado <b>${cop(ev.paid)}</b> · saldo <b>${cop(ev.balance)}</b></div>
+                <div style="margin-top: 6px; border: 1px solid #ddd6fe; border-radius: 6px; background: white;">
+                ${ev.parts.map(pt => {
+                    const tag = pt.settled ? '<span style="color: #166534;">✓ pagado</span>'
+                        : pt.overdue ? `<span style="color: #b91c1c; font-weight: 700;">VENCIDO hace ${pt.daysLate} día${pt.daysLate === 1 ? '' : 's'}${pt.paid > 0 ? ` · faltan ${cop(pt.pending)}` : ''}</span>`
+                        : `<span style="color: #92400e;">${pt.paid > 0 ? `faltan ${cop(pt.pending)} · ` : ''}vence el ${SP.fmtDate(pt.due)}</span>`;
+                    const isNext = ev.next && ev.next.n === pt.n;
+                    return `<div style="display: flex; justify-content: space-between; gap: 10px; padding: 6px 10px; border-bottom: 1px solid #f3f4f6; ${isNext ? 'background: #faf5ff; font-weight: 600;' : ''}">
+                        <span>${isNext ? '→ ' : ''}Contado ${pt.n} · ${cop(pt.amount)}</span>${tag}</div>`;
+                }).join('')}
+                </div>
+                <div style="${row} margin-top: 6px;"><label style="${lab}">Hoy paga</label>${money('semAmtT', ev.next ? ev.next.amount : ev.balance, false)}
+                    <small style="color: #6b7280;">Puede ser otro valor (máximo el saldo, ${cop(ev.balance)}).</small></div>`;
+        } else {
+            const prior = st.prior;
+            const newParts = st.of - (prior ? 1 : 0);          // what is agreed now: today + future
+            const firstN = prior ? 2 : 1;
+            const price = this._price();
+            const opts = prior
+                ? [[2, 'Hoy paga todo lo que falta'], [3, 'Hoy una parte y el resto en otra fecha']]
+                : [[1, 'Semestre completo (un solo pago)'], [2, 'En 2 contados'], [3, 'En 3 contados']];
+            if (prior) {
+                html += `<div style="margin-top: 8px; padding: 8px 10px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; color: #78350f; font-size: 0.9rem;">
+                    Este estudiante ya tiene <b>${cop(prior.amount)}</b> registrados de este semestre (${SP.fmtDate(String(prior.date).slice(0, 10))}). Cuentan como <b>contado 1</b>.
+                    Si no falta plata de este semestre, no registres nada aquí.</div>`;
+            }
+            html += `<div style="margin-top: 8px; font-weight: 600;">¿Cómo paga${prior ? ' lo que falta' : ''}?</div>
+                <div style="display: flex; flex-direction: column; gap: 4px; margin: 4px 0 8px 0;">
+                ${opts.map(([v, label]) => `<label style="display: flex; align-items: center; justify-content: flex-start; gap: 8px; cursor: pointer; font-weight: ${st.of === v ? '700' : '400'}; margin: 0;">
+                    <input type="radio" name="semOf" value="${v}" ${st.of === v ? 'checked' : ''} onchange="window.SemForm.setOf(${v})" style="width: 18px; height: 18px; flex: none; margin: 0;"> <span>${label}</span></label>`).join('')}
+                </div>
+                <div style="${row}"><label style="${lab}">Valor total del semestre</label>
+                    ${money('semTotal', st.total || (prior ? 0 : price.value), price.locked && !prior, price.locked && !prior ? 'Precio oficial del semestre (cambia con la promoción elegida abajo)' : '')}
+                    <small style="color: #6b7280;">${price.locked && !prior ? 'Precio oficial' : (price.manualYear ? `${price.manualYear}: escribe el valor acordado` : 'Valor acordado con la familia')}</small></div>
+                <div style="${row}"><label style="${lab}">Contado ${firstN} · hoy</label>${money('semAmtT', 0, newParts === 1, newParts === 1 ? 'Se calcula solo' : '')}
+                    <small style="color: #6b7280;">${newParts === 1 ? 'Lo que entra hoy' : 'Lo que entra hoy (el valor es libre)'}</small></div>`;
+            for (let f = 1; f < newParts; f++) {
+                const lastOne = f === newParts - 1;
+                html += `<div style="${row}"><label style="${lab}">Contado ${firstN + f}</label>
+                    ${money('semAmtF' + f, 0, lastOne, lastOne ? 'Se calcula solo: lo que falta para completar el semestre' : '')}
+                    <span>el</span> <input type="date" id="semDueF${f}" min="${tomorrow}" max="${st.info.end}" onchange="window.SemForm.recalc()" style="width: 165px; flex: none; padding: 8px; border: 1px solid #c4b5fd; border-radius: 6px;">
+                    ${lastOne ? '<small style="color: #6b7280;">el resto</small>' : ''}</div>`;
+            }
+        }
+        html += '<div id="semMsg" style="margin-top: 8px; font-size: 0.9rem;"></div>';
+        box.innerHTML = html;
+        box.style.cssText = 'display: block; margin-top: 10px; padding: 12px; background: #faf5ff; border: 2px solid #7c3aed; border-radius: 8px;';
+        this.recalc();
+    },
+
+    setOf(n) {
+        if (!this.st) return;
+        // keep what was already typed
+        this.st.total = this._num('semTotal');
+        this.st.of = n;
+        this.paint();
+    },
+
+    /** Reads the box → { ok, error, mode, key, tuition, semester:{ total, of, n, plan }, ev } */
+    collect() {
+        const st = this.st, SP = window.SemesterPlan;
+        if (!st || !SP) return { ok: false, error: 'Elige el semestre.' };
+        if (st.mode === 'paid') return { ok: false, error: `${st.info.name} ya está pago completo: no hay saldo por cobrar.` };
+        if (st.mode === 'next') {
+            const amount = this._num('semAmtT');
+            const chk = SP.checkNext(st.sem, amount, st.today);
+            if (!chk.ok) return { ok: false, error: chk.error };
+            return { ok: true, mode: 'next', key: st.key, tuition: amount, after: chk.after,
+                     semester: { total: chk.before.total, of: chk.of, n: chk.n, plan: st.sem.plan } };
+        }
+        const newParts = st.of - (st.prior ? 1 : 0);
+        const future = [];
+        for (let f = 1; f < newParts; f++) future.push({ amount: this._num('semAmtF' + f), due: this._el('semDueF' + f)?.value || '' });
+        const res = SP.buildPlan({ key: st.key, total: this._num('semTotal'), todayIso: st.today, today: this._num('semAmtT'), future, prior: st.prior });
+        if (!res.ok) return { ok: false, error: res.error };
+        const tuition = res.plan[res.n - 1].amount;
+        const paidAfter = (st.prior ? st.prior.amount : 0) + tuition;
+        const after = SP.evaluate({ key: st.key, studentId: window.currentStudentId, info: st.info, groups: [], paid: paidAfter, total: res.total, plan: res.plan }, st.today);
+        return { ok: true, mode: st.mode, key: st.key, tuition, after, semester: { total: res.total, of: res.of, n: res.n, plan: res.plan } };
+    },
+
+    /** Recomputes the automatic fields and the message, then copies today's amount to «Monto a pagar». */
+    recalc() {
+        const st = this.st;
+        if (!st) return;
+        const cop = this._cop, msg = this._el('semMsg'), SP = window.SemesterPlan;
+        const set = (id, n) => { const el = this._el(id); if (el) el.value = n > 0 ? cop(n) : ''; };
+        if (st.mode === 'new' || st.mode === 'legacy') {
+            const price = this._price();
+            if (price.locked && !st.prior) set('semTotal', price.value);
+            const total = this._num('semTotal');
+            const newParts = st.of - (st.prior ? 1 : 0);
+            const rest = total - (st.prior ? st.prior.amount : 0);
+            if (newParts === 1) set('semAmtT', rest);
+            else {
+                let typed = this._num('semAmtT');
+                for (let f = 1; f < newParts - 1; f++) typed += this._num('semAmtF' + f);
+                set('semAmtF' + (newParts - 1), rest - typed);
+            }
+        }
+        const res = st.mode === 'paid' ? null : this.collect();
+        if (msg) {
+            if (st.mode === 'paid') msg.innerHTML = '';
+            else if (!res.ok) msg.innerHTML = `<span style="color: #b45309;">✏️ ${res.error}</span>`;
+            else {
+                const a = res.after;
+                msg.innerHTML = a.balance <= 0
+                    ? `<span style="color: #166534; font-weight: 600;">✅ Con este pago el semestre queda pago completo (${cop(a.total)}).</span>`
+                    : `<span style="color: #5b21b6; font-weight: 600;">Hoy entran ${cop(res.tuition)} · queda un saldo de ${cop(a.balance)}`
+                      + `${a.next ? ` · contado ${a.next.n}: ${cop(a.next.amount)} el ${SP.fmtDate(a.next.due)}` : ''}.</span>`;
+            }
+        }
+        this.sync();
+    },
+
+    /** «Monto a pagar» = what enters today for the semester (read-only here; the box above decides). */
+    sync() {
+        const st = this.st, base = this._el('payAmountBase');
+        if (!st || !base) return;
+        const today = st.mode === 'paid' ? 0 : this._num('semAmtT');
+        base.dataset.manualTyped = '1';           // PricingManager.autoFillBase must not overwrite it
+        base.readOnly = true;
+        base.style.background = '#f3f4f6';
+        const want = today > 0 ? this._cop(today) : '';
+        const changed = base.value !== want;
+        base.value = want;
+        const partial = this._el('partialPaymentCheck');
+        if (partial) { partial.checked = false; const l = partial.closest('label'); if (l) l.style.display = 'none'; }
+        const help = this._el('amountHelp');
+        if (help) help.innerHTML = '🎓 Lo que entra <b>hoy</b> por el semestre (sale del recuadro morado de arriba).';
+        const hint = this._el('basePriceHint');
+        if (hint) hint.innerHTML = '';   // the price (official or typed) is said in the purple box
+        if (changed && typeof window.updatePaymentTotal === 'function') window.updatePaymentTotal();
+    }
 };
 
 // Calculate hourly payment total
@@ -3511,6 +3929,9 @@ window.parseCurrencyValue = function(value) {
 // (any tuition amount counts as "started" so partial abonos don't read as skipped)
 window.isMonthTuitionCovered = function(studentId, monthName, year) {
     if (!window.PaymentManager?.payments) return false;
+    // 🎓 a month inside the period of a semester the student is paying needs no mensualidad
+    // (25 ene – 30 jun 2027 covers enero even though the records start in febrero)
+    if (window.semesterCovering && window.semesterCovering(studentId, monthName, year)) return true;
     const pm = Array.from(window.PaymentManager.payments.values()).filter(p =>
         p.studentId === studentId &&
         p.month?.toLowerCase() === String(monthName).toLowerCase() &&
@@ -3852,7 +4273,12 @@ window.updatePaymentTotal = function() {
 // Select academic semester months
 window.selectAcademicSemester = function() {
     const selection = document.getElementById('academicSemesterSelect').value;
-    if (!selection) return;
+    if (!selection) {
+        if (window.SemForm) window.SemForm.hide();
+        document.querySelectorAll('.month-checkbox').forEach(cb => cb.checked = false);
+        updateMonthSelection();
+        return;
+    }
 
     const [year, semesterNum] = selection.split('-');
     const semesterKey = `semester${semesterNum}`;
@@ -3877,6 +4303,16 @@ window.selectAcademicSemester = function() {
         });
 
         updateMonthSelection();
+
+        // 🎓 completo o en contados: the box under the select (and a promo change repaints it)
+        if (window.SemForm) {
+            window.SemForm.choose();
+            const promoSel = document.getElementById('basePromoSelect');
+            if (promoSel && !promoSel.dataset.semHook) {
+                promoSel.dataset.semHook = '1';
+                promoSel.addEventListener('change', () => { if (window.SemForm.active()) window.SemForm.recalc(); });
+            }
+        }
     }
 };
 
@@ -4205,6 +4641,7 @@ window.showPaymentModal = function(studentId) {
     
     window.currentStudentId = studentId; // Store for use in other functions
     window._payReceipt = null; // 📎 the comprobante of THIS payment (set by «📎 Comprobante» right after the modal opens)
+    if (window.SemForm) window.SemForm.st = null; // 🎓 no semester plan carried over from the previous student
 
     // Remove any existing modal first
     const existingModal = document.getElementById('paymentModal');
@@ -4291,6 +4728,11 @@ window.confirmPaymentSummary = function(info) {
                 ${(info.items || []).map(i => row(esc(i.label), cop(i.amount))).join('')}
                 ${row('Total', cop(info.total), true)}
                 ${row('Cómo paga', esc(info.how))}
+                ${(info.notes || []).length ? `
+                <div id="paymentPlanNotes" style="margin-top: 0.75rem; padding: 0.6rem 0.75rem; background: #faf5ff; border: 1px solid #c4b5fd; border-radius: 6px; color: #4c1d95; font-size: 0.88rem; line-height: 1.5;">
+                    <div style="font-weight: 700; margin-bottom: 2px;">🎓 Plan del semestre</div>
+                    ${info.notes.map(n => `<div>${esc(n)}</div>`).join('')}
+                </div>` : ''}
                 ${(info.warnings || []).length ? `
                 <div style="margin-top: 0.75rem; padding: 0.6rem 0.75rem; background: #fef3c7; border: 1px solid #f59e0b; border-radius: 6px; color: #78350f; font-size: 0.88rem; line-height: 1.45;">
                     ${info.warnings.map(w => `<div>⚠️ ${esc(w)}</div>`).join('')}
@@ -5242,6 +5684,19 @@ async function processPayment(studentId) {
             }
         }
 
+        // 🎓 Semestre completo o en contados (5 Dic 2026): the purple box decides what enters today
+        // and carries the plan (total, contados, fechas). Nothing is registered if it does not add up.
+        let semPay = null;
+        if (!isHourlyPayment && paymentType === 'academicSemester' && window.SemForm && window.SemesterPlan) {
+            semPay = window.SemForm.collect();
+            if (!semPay.ok) {
+                window.showNotification('🎓 ' + semPay.error, 'error');
+                document.getElementById('semPlanBox')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                return;
+            }
+            window.SemForm.sync();
+        }
+
         // Validate payment amount
         const amountInput = document.getElementById('payAmount');
         if (!amountInput) {
@@ -5278,9 +5733,10 @@ async function processPayment(studentId) {
             return;
         }
 
-        const installmentOption = parseInt(document.getElementById('installmentOption')?.value) || 1;
-        const currentInstallment = parseInt(document.getElementById('currentInstallment')?.value) || 1;
-        
+        // 🎓 in a semester payment the contado comes from the plan, not from the old «2 / 3 cuotas» selects
+        const installmentOption = semPay ? semPay.semester.of : (parseInt(document.getElementById('installmentOption')?.value) || 1);
+        const currentInstallment = semPay ? semPay.semester.n : (parseInt(document.getElementById('currentInstallment')?.value) || 1);
+
         // Get semester info if academic semester
         let paymentPeriod = '';
         if (paymentType === 'twoSemesters') {
@@ -5322,10 +5778,16 @@ async function processPayment(studentId) {
         // Validate against official price list + promotions (anti-fraud)
         let pricingMeta = null;
         if (window.PricingManager?.loaded && !isHourlyPayment) {
+            // 🎓 a semester is validated on its TOTAL (the price of the semester), not on today's
+            // contado. A plan agreed before (or an old-format semester) is not re-judged against
+            // today's list: only the items (matrícula, certificado…) are checked.
+            const semBase = !semPay ? baseAmount
+                : (semPay.mode === 'new' ? semPay.semester.total
+                    : Math.max(semPay.semester.total, window.SemForm._price().value || 0));
             const pricingResult = window.PricingManager.buildPricingMeta({
                 student,
                 monthCount: selectedMonths.length,
-                baseAmount,
+                baseAmount: semBase,
                 matriculaChecked: includeMatricula,
                 matriculaAmount,
                 certificadoChecked: includeCertificado,
@@ -5339,6 +5801,11 @@ async function processPayment(studentId) {
                 return;
             }
             pricingMeta = pricingResult.meta;
+            if (semPay && pricingMeta.base) {
+                pricingMeta.base = Object.assign({}, pricingMeta.base, {
+                    charged: baseAmount, semesterTotal: semPay.semester.total, semester: true, partial: false
+                });
+            }
         }
 
         // Validate book sale against official catalog (anti-fraud)
@@ -5409,6 +5876,15 @@ async function processPayment(studentId) {
                 window.showNotification('❌ Para pago mixto, ingrese los montos de efectivo y/o transferencia', 'error');
                 return;
             }
+            // 🎓 a semester payment is written from these two numbers: they must add up to the total
+            if (semPay && Math.round(mixedCashAmount + mixedTransferAmount) !== Math.round(totalAmount)) {
+                window.showNotification(`❌ Efectivo ($${mixedCashAmount.toLocaleString('es-CO')}) + transferencia ($${mixedTransferAmount.toLocaleString('es-CO')}) deben sumar el total del pago ($${totalAmount.toLocaleString('es-CO')}).`, 'error');
+                return;
+            }
+        }
+        if (semPay && Math.round(baseAmount) !== Math.round(semPay.tuition)) {
+            window.showNotification('🎓 El valor de hoy no coincide con el recuadro del semestre. Vuelve a elegir el semestre.', 'error');
+            return;
         }
 
         // 📎 Comprobante obligatorio en transferencias (3 Dic 2026) — recepción no pasa de aquí sin él
@@ -5467,7 +5943,20 @@ async function processPayment(studentId) {
             else if (paymentType === 'academicSemester' || paymentType === 'twoSemesters') what = `${paymentPeriod || 'Semestre'} (${monthsTxt})`;
             else if (selectedMonths.length === 1) what = `Mensualidad de ${selectedMonths[0].month} ${selectedMonths[0].year}`;
             else what = `${selectedMonths.length} meses: ${monthsTxt}`;
-            if (installmentOption > 1) what += ` · cuota ${currentInstallment} de ${installmentOption}`;
+            if (installmentOption > 1 && !semPay) what += ` · cuota ${currentInstallment} de ${installmentOption}`;
+
+            // 🎓 semester: say it as ONE payment and read the plan back before saving
+            const planNotes = [];
+            if (semPay) {
+                const SP = window.SemesterPlan, sInfo = SP.info(semPay.key), sem = semPay.semester, after = semPay.after;
+                what = `${sInfo.name} (${sInfo.period}) · ${sem.of > 1 ? `contado ${sem.n} de ${sem.of}` : 'pago completo'}`;
+                if (sem.of > 1 || semPay.mode !== 'new') {
+                    planNotes.push(`Valor del semestre: ${cop(sem.total)} · con este pago lleva ${cop(after.paid)}.`);
+                    after.parts.forEach(pt => planNotes.push(
+                        `Contado ${pt.n}: ${cop(pt.amount)} · ${pt.settled ? 'pagado' : `${pt.paid > 0 ? `faltan ${cop(pt.pending)} · ` : ''}vence el ${SP.fmtDate(pt.due)}`}`));
+                    planNotes.push(after.balance > 0 ? `Saldo que queda: ${cop(after.balance)}.` : 'El semestre queda pago completo.');
+                }
+            }
 
             let how = paymentMethod;
             if (paymentMethod === 'Transferencia') how = `Transferencia · ${paymentData.bank}`;
@@ -5476,9 +5965,13 @@ async function processPayment(studentId) {
             else if (paymentMethod === 'Cesantías') how = `Cesantías · ${paymentData.cesantiasFondo} (queda en trámite)`;
 
             const warnings = [];
-            if (baseAmount > 0 && !isHourlyPayment) {
-                selectedMonths.filter(m => window.isMonthTuitionCovered(studentId, m.month, m.year)).forEach(m =>
-                    warnings.push(`${cap(m.month)} ${m.year} ya tiene un pago registrado. Si es el resto de un abono está bien; si no, vuelve y revisa el mes.`));
+            if (baseAmount > 0 && !isHourlyPayment && !semPay) {
+                selectedMonths.filter(m => window.isMonthTuitionCovered(studentId, m.month, m.year)).forEach(m => {
+                    const semCover = window.semesterCovering ? window.semesterCovering(studentId, m.month, m.year) : null;
+                    warnings.push(semCover
+                        ? `${cap(m.month)} ${m.year} está dentro del ${semCover.info.name} que este estudiante ya está pagando. Si hoy paga un contado del semestre, vuelve y elige «Semestre Académico».`
+                        : `${cap(m.month)} ${m.year} ya tiene un pago registrado. Si es el resto de un abono está bien; si no, vuelve y revisa el mes.`);
+                });
                 if (paymentType === 'monthly') {
                     selectedMonths.forEach(m => {
                         const ay = PaymentConfig.academicYears[m.year];
@@ -5494,8 +5987,9 @@ async function processPayment(studentId) {
             receiptCheck.warnings.forEach(w => warnings.push(w));
             const pb = pricingMeta?.base;
             if (pb?.partial) warnings.push('Queda como ABONO: el mes no queda pago completo y el estudiante sigue con saldo pendiente.');
-            if (pb?.manual && pb.listTotal > 0 && (baseAmount < pb.listTotal * 0.5 || baseAmount > pb.listTotal * 1.5)) {
-                warnings.push(`El valor (${cop(baseAmount)}) es muy distinto al de la ficha (${cop(pb.listTotal)}). Revisa que no falte ni sobre un cero.`);
+            const judged = semPay ? semPay.semester.total : baseAmount; // a semester is compared by its total
+            if (pb?.manual && pb.listTotal > 0 && (judged < pb.listTotal * 0.5 || judged > pb.listTotal * 1.5)) {
+                warnings.push(`El valor${semPay ? ' del semestre' : ''} (${cop(judged)}) es muy distinto al de la ficha (${cop(pb.listTotal)}). Revisa que no falte ni sobre un cero.`);
             }
 
             // Fundador, 3 Dic 2026: "pasa mucho que se equivoca y coloca que el dinero entró en
@@ -5515,6 +6009,7 @@ async function processPayment(studentId) {
                 items: lineItems.length > 1 ? lineItems.map(i => ({ label: i.concept, amount: i.amount })) : [],
                 total: totalAmount,
                 how,
+                notes: planNotes,
                 warnings,
                 methodCheck
             });
@@ -5525,8 +6020,32 @@ async function processPayment(studentId) {
         let result;
         // student already declared at line 3581, no need to redeclare
 
+        // 🎓 Semester (complete or one contado): every way of paying goes through ONE write
+        if (semPay) {
+            const money = paymentData.isMixedPayment
+                ? [{ method: 'Efectivo', bank: '', amount: paymentData.mixedCashAmount },
+                   { method: 'Transferencia', bank: paymentData.mixedBank, amount: paymentData.mixedTransferAmount }]
+                : [{ method: paymentData.method, bank: paymentData.bank, amount: totalAmount, cesantiasFondo: paymentData.cesantiasFondo }];
+            result = await window.PaymentManager.recordSemesterPayment(studentId, {
+                key: semPay.key,
+                tuition: semPay.tuition,
+                semester: semPay.semester,
+                money,
+                items: {
+                    total: Math.round(totalAmount - semPay.tuition),
+                    lineItems: paymentData.lineItems,
+                    matriculaAmount: paymentData.matriculaAmount,
+                    certificadoAmount: paymentData.certificadoAmount,
+                    otroConcepto: paymentData.otroConcepto,
+                    otroAmount: paymentData.otroAmount
+                },
+                notes: paymentData.notes,
+                pricing: paymentData.pricing
+            });
+            result.invoiceData = await InvoiceGenerator.generateMultiMonthInvoice(result, student);
+        }
         // Handle MIXED payments - create TWO separate records
-        if (paymentData.isMixedPayment) {
+        else if (paymentData.isMixedPayment) {
             console.log('💵💳 Processing mixed payment...');
             const mixedGroupId = `MIXED-${Date.now()}`;
             const payments = [];

@@ -75,20 +75,25 @@
         const remaining = r.remaining !== undefined ? Number(r.remaining) || 0 : Math.max(0, expected - (Number(r.paidNow) || 0));
 
         let body = '', headline = '', amount = '';
-        if (r.partial && remaining > 0) amount = `Te falta ${cop(remaining)} de tu mensualidad`;
+        // 🎓 a contado of the semester (CobrosEngine row with `semester`): same card, its own noun
+        const q = r.semester || null;
+        const Noun = q ? `El contado ${q.n} de tu semestre` : 'Tu mensualidad';
+        const noun = q ? `el contado ${q.n} de tu semestre` : 'tu mensualidad';
+        if (q) amount = `Contado ${q.n} de ${q.of} · ${cop(q.amount)}`;
+        else if (r.partial && remaining > 0) amount = `Te falta ${cop(remaining)} de tu mensualidad`;
         else if (expected > 0) amount = `Mensualidad ${cop(expected)}`;
 
         switch (m) {
             case 'remind':
-                body = `Te recordamos que tu mensualidad vence el ${date}. Realiza tu pago desde ya para que sigas disfrutando de tus clases 😉`;
+                body = `Te recordamos que ${noun} vence el ${date}. Realiza tu pago desde ya para que sigas disfrutando de tus clases 😉`;
                 headline = `Vence el ${date}`;
                 break;
             case 'soon':
                 body = r.diff === -1
-                    ? `Tu mensualidad vence mañana, ${date}. Realiza tu pago para que sigas disfrutando de tus clases 😉`
+                    ? `${Noun} vence mañana, ${date}. Realiza tu pago para que sigas disfrutando de tus clases 😉`
                     : r.diff === -2
-                        ? `Tu mensualidad vence en 2 días, el ${date}. Realiza tu pago para que sigas disfrutando de tus clases 😉`
-                        : `Tu mensualidad vence el ${date}. Realiza tu pago para que sigas disfrutando de tus clases 😉`;
+                        ? `${Noun} vence en 2 días, el ${date}. Realiza tu pago para que sigas disfrutando de tus clases 😉`
+                        : `${Noun} vence el ${date}. Realiza tu pago para que sigas disfrutando de tus clases 😉`;
                 headline = r.diff === -1 ? `Mañana · ${date}` : `Vence el ${date}`;
                 break;
             case 'today':
@@ -97,7 +102,7 @@
                 headline = `Hoy · ${date}`;
                 break;
             case 'late':
-                body = `Tu mensualidad venció el ${date}. Realiza tu pago antes de tu próxima clase para que sigas disfrutando con normalidad 🙏`;
+                body = `${Noun} venció el ${date}. Realiza tu pago antes de tu próxima clase para que sigas disfrutando con normalidad 🙏`;
                 headline = `Venció el ${date}`;
                 break;
             case 'suspend':

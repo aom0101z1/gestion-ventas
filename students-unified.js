@@ -676,6 +676,17 @@
             out.notes.push('Estudiante por horas: escribe las horas en el formulario (el total se calcula solo).');
             return out;
         }
+        // 🎓 a student with a semester plan that still has a balance: this money is a contado of
+        // the semester, not a mensualidad (the form opens on «Semestre Académico» with the plan)
+        const semNow = typeof window.semesterNow === 'function' ? window.semesterNow(s.id) : null;
+        const semOpen = semNow && ((semNow.overdue && !semNow.overdue.legacy && semNow.overdue)
+            || (semNow.upcoming && !semNow.upcoming.legacy && semNow.upcoming.balance > 0 && semNow.upcoming));
+        if (semOpen && window.SemesterPlan) {
+            out.semester = semOpen;
+            out.notes.push(`Este estudiante paga en contados: ${window.SemesterPlan.describe(semOpen)}. Este pago se registra como contado del semestre.`);
+            if (Number(amount) > semOpen.balance) out.notes.push(`El comprobante trae ${money(Number(amount) - semOpen.balance)} más que el saldo del semestre (${money(semOpen.balance)}): si es matrícula, libro u otro, márcalo en «Artículos adicionales».`);
+            return out;
+        }
         const monthly = Number(window.getStudentMonthlyTotal?.(s)) || 0;
         const [cy, cm] = today().split('-').map(Number);
         const curAbs = cy * 12 + (cm - 1);
@@ -1011,7 +1022,7 @@
         $('suRcChecks').innerHTML = `<ul class="su-rc-checks">${checks.map(c =>
             `<li class="su-rc-${c.level}">${RC_ICON[c.level]} ${esc(c.text)}</li>`).join('')}</ul>`;
         const sug = d.amount > 0 ? suggestMonths(s, d.amount) : null;
-        $('suRcMonths').innerHTML = sug ? `<div class="su-rc-months">🗓️ <b>Meses que cubre:</b> ${sug.months.length
+        $('suRcMonths').innerHTML = sug ? `<div class="su-rc-months">🗓️ <b>${sug.semester ? 'Qué cubre:' : 'Meses que cubre:'}</b> ${sug.semester ? `🎓 contado del ${esc(sug.semester.name)}` : sug.months.length
             ? sug.months.map(m => `${m.mes} ${m.y}${m.completes ? ' (completa abono)' : ''}`).join(', ') + (sug.partial ? ' — <b>abono parcial</b>' : '')
             : '—'}${sug.notes.map(n => `<div class="su-muted" style="font-size:0.78rem;margin-top:0.2rem;">${esc(n)}</div>`).join('')}</div>` : '';
         const stops = checks.filter(c => c.level === 'stop').length;
@@ -1037,7 +1048,18 @@
     function prefillPaymentModal(s, d, sug) {
         const hourly = s.tipoPago === 'POR_HORAS' || s.modalidad === 'Privadas';
         const notes = [];
-        if (!hourly && sug.months.length) {
+        if (!hourly && sug.semester && window.SemForm) {
+            // 🎓 contado of a semester that already has its plan: open the form on that semester
+            const pt = $('paymentType');
+            if (pt) { pt.value = 'academicSemester'; window.handlePaymentTypeChange?.(); }
+            const ss = $('academicSemesterSelect');
+            if (ss) { ss.value = sug.semester.key; window.selectAcademicSemester?.(); }
+            const amt = $('semAmtT');
+            if (amt && d.amount > 0) {
+                amt.value = '$' + Math.min(d.amount, sug.semester.balance).toLocaleString('es-CO');
+                window.SemForm.recalc();
+            }
+        } else if (!hourly && sug.months.length) {
             const pt = $('paymentType');
             if (pt && pt.value !== 'monthly') { pt.value = 'monthly'; window.handlePaymentTypeChange?.(); }
             const y0 = sug.months[0].y;
@@ -1078,7 +1100,7 @@
         if (form) {
             form.insertAdjacentHTML('afterbegin', `
                 <div class="su-rc-banner">📎 <b>Datos tomados del comprobante</b> — ${esc(d.provider)} · ${money(d.amount)} · ref ${esc(d.reference || '—')} · ${esc(d.dateIso || 'sin fecha')}<br>
-                    🗓️ ${sug.months.length ? esc(sug.months.map(m => `${m.mes} ${m.y}`).join(', ')) : 'elige el/los mes(es)'}
+                    🗓️ ${sug.semester ? `🎓 contado del ${esc(sug.semester.name)}` : sug.months.length ? esc(sug.months.map(m => `${m.mes} ${m.y}`).join(', ')) : 'elige el/los mes(es)'}
                     ${[...sug.notes, ...notes].map(n => `<div style="font-size:0.8rem;margin-top:0.2rem;">⚠️ ${esc(n)}</div>`).join('')}
                     <div style="margin-top:0.35rem;font-weight:700;">Revisa y confirma con «Registrar Pago» (abajo). Si cancelas, no se registra nada.</div>
                 </div>`);
@@ -2135,6 +2157,9 @@
         if (!entry) return '';
         const nextBtn = SU.listIds.length ? '<button type="button" class="su-linkbtn" data-su="cobNext" title="Pasa al siguiente estudiante de la lista de la izquierda">➡ Siguiente</button>' : '';
         if (entry.type === 'ok') {
+            if (entry.o.why === 'semestre' && entry.o.semester && window.SemesterPlan) {
+                return `<div class="su-cob-line su-b-ok">🎓 Al día por semestre — ${esc(window.SemesterPlan.describe(entry.o.semester))} ${nextBtn}</div>`;
+            }
             const why = entry.o.why === 'vacaciones' ? ' (mes de vacaciones)' : entry.o.why === 'excepcion' ? ' (mes exonerado)' : '';
             return `<div class="su-cob-line su-b-ok">✅ Al día${why}${entry.o.nextDueIso ? ` — próximo vencimiento ${ddmm(entry.o.nextDueIso)}` : ''} ${nextBtn}</div>`;
         }
@@ -2155,7 +2180,13 @@
                 : r.diff < 0 ? `Vence el <b>${esc(E.longDate(r.dueIso))}</b> (en ${plural(-r.diff, 'día')}).`
                 : `Venció el <b>${esc(E.longDate(r.dueIso))}</b> (hace ${plural(r.diff, 'día')}).`);
         }
-        lines.push(`Debe <b>${money(owe)}</b>${r.bucket !== 'prev' ? ` · mensualidad ${money(r.expected)}` : ''}.`);
+        if (r.semester) {
+            // 🎓 lo que se cobra es un contado del semestre, no una mensualidad
+            const q = r.semester;
+            lines.push(`Debe <b>${money(owe)}</b> · contado ${q.n} de ${q.of} del <b>${esc(q.name)}</b> (lleva ${money(q.paid)} de ${money(q.total)}; saldo del semestre ${money(q.balance)}).`);
+        } else {
+            lines.push(`Debe <b>${money(owe)}</b>${r.bucket !== 'prev' ? ` · mensualidad ${money(r.expected)}` : ''}.`);
+        }
         if (r.partial) lines.push(`Pago parcial: abonó ${money(r.paidNow)}, le falta ${money(r.remaining)}.`);
         if (r.prevOwed && r.bucket !== 'prev') lines.push(`También debe ${esc(r.prevOwed.month)} (${money(r.prevOwed.remaining)}).`);
         if (r.agreement) lines.push(`📅 Acuerdo de pago hasta el ${esc(E.longDate(r.agreement.hasta))}${r.agreement.nota ? ` — ${esc(r.agreement.nota)}` : ''}.`);
@@ -2307,6 +2338,7 @@
                 </div>` : ''}
             </div>
 
+            ${(() => { const semHtml = renderSemesters(s); return semHtml ? `<div class="su-card" id="suSemCard">${semHtml}</div>` : ''; })()}
             <div class="su-card" id="suGridCard">${renderGrid(s)}</div>
             ${canExceptions() ? `<div class="su-card" id="suExcCard">${renderExceptions(s)}</div>` : ''}
             <div class="su-card">${renderPayments(s)}</div>
@@ -2321,6 +2353,7 @@
     // ───────────────────────── 12-month grid ─────────────────────────
 
     const GRID_KINDS = {
+        semester: { label: 'Semestre',        bg: '#ede9fe', fg: '#5b21b6' },
         paid:     { label: 'Pagado',          bg: '#d1fae5', fg: '#065f46' },
         partial:  { label: 'Parcial',         bg: '#fef3c7', fg: '#92400e' },
         items:    { label: 'Solo artículos',  bg: '#ffedd5', fg: '#9a3412' },
@@ -2365,8 +2398,12 @@
             const tuition = monthRecs.reduce((a, p) => a + tuitionOf(p), 0);
             const amount = monthRecs.reduce((a, p) => a + (Number(p.amount) || 0), 0);
             const exempt = !!pem?.isExempt?.(s.id, i, year);
+            // 🎓 un mes dentro del periodo de un semestre que el estudiante está pagando no tiene
+            // mensualidad: es «Semestre», no «Parcial» (el pago se guarda repartido por meses)
+            const semCover = typeof window.semesterCovering === 'function' ? window.semesterCovering(s.id, mes, year) : null;
             let kind;
-            if (monthRecs.length) {
+            if (semCover) kind = 'semester';
+            else if (monthRecs.length) {
                 if (tuition <= 0) kind = 'items';
                 else if (expected > 0 && tuition < expected && s.tipoPago !== 'POR_HORAS'
                     && !monthRecs.some(p => typeof window.isAgreedFullPayment === 'function' && window.isAgreedFullPayment(p))) kind = 'partial';
@@ -2380,8 +2417,39 @@
                 const pd = parseInt(s.diaPago) || 0;
                 kind = !pd ? 'none' : (new Date(year, i, pd) >= new Date() ? 'pending' : 'overdue');
             } else kind = 'none';
-            return { mes, i, kind, tuition, amount, exempt, recs: monthRecs };
+            return { mes, i, kind, tuition, amount, exempt, recs: monthRecs, semName: semCover ? semCover.info.name : '' };
         });
+    }
+
+    /** 🎓 The semesters this student is paying or paid: plan, what is in, what is left and when. */
+    function renderSemesters(s) {
+        const SP = window.SemesterPlan;
+        const now = typeof window.semesterNow === 'function' ? window.semesterNow(s.id) : null;
+        if (!SP || !now || !now.all.length) return '';
+        const cards = now.all.slice().reverse().map(ev => {
+            if (ev.legacy) {
+                return `<div class="su-sem su-sem-old"><b>${esc(ev.name)}</b> · registrado ${money(ev.paid)} en ${plural(ev.payments, 'pago')}
+                    ${ev.legacyNote ? `<div style="color:#b45309;font-weight:600;">⚠️ ${esc(ev.legacyNote)}: revisa si falta registrar el otro pago.</div>` : ''}
+                    <div class="su-muted" style="font-size:0.75rem;">Semestre registrado con el formato anterior (sin plan de contados).</div></div>`;
+            }
+            const head = ev.state === 'pagado' ? '<span class="su-sem-tag" style="background:#d1fae5;color:#065f46;">✅ Pago completo</span>'
+                : ev.state === 'vencido' ? `<span class="su-sem-tag" style="background:#fee2e2;color:#b91c1c;">🔴 Contado ${ev.overdue.n} vencido hace ${plural(ev.overdue.daysLate, 'día')}</span>`
+                : '<span class="su-sem-tag" style="background:#ede9fe;color:#5b21b6;">🎓 Al día</span>';
+            const pct = ev.total > 0 ? Math.min(100, Math.round(ev.paid / ev.total * 100)) : 0;
+            return `<div class="su-sem">
+                <div class="su-row-between"><b>${esc(ev.name)}</b>${head}</div>
+                <div class="su-muted" style="font-size:0.8rem;">${esc(ev.period)} · ${ev.of === 1 ? 'un solo pago' : `${ev.of} contados`}</div>
+                <div style="margin:6px 0 2px 0;">Pagado <b>${money(ev.paid)}</b> de <b>${money(ev.total)}</b>${ev.balance > 0 ? ` · saldo <b>${money(ev.balance)}</b>` : ''}</div>
+                <div class="su-sem-bar"><i style="width:${pct}%;"></i></div>
+                ${ev.of > 1 ? `<table class="su-table" style="margin-top:6px;"><tbody>${ev.parts.map(pt => `<tr>
+                    <td>Contado ${pt.n}</td><td style="text-align:right;"><b>${money(pt.amount)}</b></td>
+                    <td>${pt.settled ? '<span style="color:#065f46;">✓ pagado</span>'
+                        : pt.overdue ? `<span style="color:#b91c1c;font-weight:700;">vencido el ${esc(SP.fmtDate(pt.due))}${pt.paid > 0 ? ` · faltan ${money(pt.pending)}` : ''}</span>`
+                        : `<span style="color:#92400e;">${pt.paid > 0 ? `faltan ${money(pt.pending)} · ` : ''}vence el ${esc(SP.fmtDate(pt.due))}</span>`}</td>
+                </tr>`).join('')}</tbody></table>` : ''}
+            </div>`;
+        }).join('');
+        return `<h4 class="su-h4" style="margin-top:0;">🎓 Semestre</h4>${cards}`;
     }
 
     function renderGrid(s) {
@@ -2403,14 +2471,14 @@
                     const k = GRID_KINDS[c.kind];
                     const isNow = SU.year === nowY && c.i === nowM;
                     const tip = [
-                        `${c.mes} ${SU.year}: ${k.label}`,
+                        `${c.mes} ${SU.year}: ${k.label}${c.semName ? ` (${c.semName})` : ''}`,
                         c.recs.length ? `Registros: ${c.recs.length} · total ${money(c.amount)} · mensualidad ${money(c.tuition)}` : '',
                         c.exempt ? 'Tiene excepción de pago autorizada' : ''
                     ].filter(Boolean).join('\n');
                     return `<div class="su-month${isNow ? ' su-month-now' : ''}" style="background:${k.bg};color:${k.fg};" title="${esc(tip)}">
                         <div class="su-month-name">${MES_CORTO[c.i]}${c.exempt && c.kind !== 'exempt' ? ' 🏷️' : ''}</div>
                         <div class="su-month-kind">${k.label}</div>
-                        ${c.recs.length ? `<div class="su-month-amt">${money(c.tuition || c.amount)}</div>` : ''}
+                        ${c.recs.length && c.kind !== 'semester' ? `<div class="su-month-amt">${money(c.tuition || c.amount)}</div>` : ''}
                     </div>`;
                 }).join('')}
             </div>
@@ -2419,7 +2487,8 @@
                     `<span><i style="background:${k.bg};border-color:${k.fg}55;"></i>${k.label}</span>`).join('')}
             </div>
             <div class="su-muted" style="font-size:0.75rem;margin-top:0.35rem;">
-                Solo lectura. Pagado/Parcial comparan la parte de mensualidad (baseAmount) con el total mensual;
+                Solo lectura. «Semestre» = mes dentro de un semestre que el estudiante paga (completo o en contados; el detalle está arriba).
+                Pagado/Parcial comparan la parte de mensualidad (baseAmount) con el total mensual;
                 «Exonerado» = excepción autorizada; «No exigido» = mes en que estuvo inactivo;
                 «Vencido/Pendiente» usan DP1. El recuadro con borde es el mes actual.
             </div>`;
@@ -2503,7 +2572,17 @@
             const multi = g.items.length > 1;
             const kind = g.items[0].masterPaymentId ? 'Pago de varios meses' : g.items[0].mixedGroupId ? 'Pago mixto' : '';
             const gTotal = g.items.reduce((a, p) => a + (Number(p.amount) || 0), 0);
-            const head = multi ? `<tr class="su-grouphead"><td colspan="8">${esc(kind || 'Grupo')} · ${g.items.length} registros · ${money(gTotal)}</td></tr>` : '';
+            // 🎓 a semester payment reads as ONE payment (it is stored as one record per month)
+            const semKey = window.SemesterPlan ? window.SemesterPlan.keyOf(g.items[0]) : null;
+            let semHead = '';
+            if (semKey && multi) {
+                const si = window.SemesterPlan.info(semKey);
+                const sd = g.items[0].semester;
+                const cuota = sd ? (Number(sd.of) > 1 ? `contado ${sd.n} de ${sd.of}` : 'pago completo')
+                    : (g.items[0].installment && g.items[0].installment !== '1/1' ? `cuota ${g.items[0].installment}` : '');
+                semHead = `🎓 ${si.name}${cuota ? ' · ' + cuota : ''} · <b>${money(gTotal)}</b> <span style="font-weight:400;">— un solo pago, guardado en ${g.items.length} registros (uno por mes${g.items[0].mixedGroupId ? ' y por forma de pago' : ''})</span>`;
+            }
+            const head = multi ? `<tr class="su-grouphead"><td colspan="8">${semHead || `${esc(kind || 'Grupo')} · ${g.items.length} registros · ${money(gTotal)}`}</td></tr>` : '';
             return head + g.items.map(p => {
                 const cancelled = p.status === 'cancelled';
                 const base = p.baseAmount !== undefined && Number(p.baseAmount) !== Number(p.amount)
@@ -2897,6 +2976,13 @@
         .su-month-amt { font-size:0.72rem; margin-top:2px; }
         .su-legend { display:flex; flex-wrap:wrap; gap:0.3rem 0.8rem; margin-top:0.6rem; font-size:0.72rem; color:#374151; }
         .su-legend i { display:inline-block; width:11px; height:11px; border-radius:3px; border:1px solid; margin-right:4px; vertical-align:-1px; }
+        .su-sem { border:1px solid #ddd6fe; background:#faf5ff; border-radius:8px; padding:0.6rem 0.75rem; margin-top:0.5rem; font-size:0.88rem; }
+        .su-sem .su-row-between { margin-bottom:0.15rem; }
+        .su-sem-old { border-color:var(--su-border); background:#f9fafb; }
+        .su-sem-tag { font-size:0.75rem; font-weight:700; border-radius:999px; padding:0.15rem 0.6rem; white-space:nowrap; }
+        .su-sem-bar { height:6px; background:#e9d5ff; border-radius:999px; overflow:hidden; }
+        .su-sem-bar i { display:block; height:100%; background:#7c3aed; }
+        .su-sem .su-table td { background:transparent; }
         .su-tablewrap { overflow-x:auto; }
         .su-table { width:100%; border-collapse:collapse; font-size:0.83rem; }
         .su-table th { background:#f3f4f6; text-align:left; padding:0.45rem 0.5rem; font-weight:600; white-space:nowrap; }
