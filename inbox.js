@@ -1,4 +1,13 @@
-// inbox.js — 💬 Mensajes de Facebook e Instagram dentro del CRM (28 Sep 2026, fundador)
+// inbox.js — 💬 Mensajes de Facebook, Instagram y WhatsApp dentro del CRM (28 Sep 2026, fundador)
+//
+// 🟢 9 Dec 2026 (fundador: "pon el WhatsApp dentro del CRM en Mensajes"): el WhatsApp 312 es el tercer canal.
+// Sus conversaciones llegan por la misma función (`socialInbox`), con id `wa_57…`. Diferencias con FB/IG:
+//   · con la ventana de 24 h cerrada no hay app de Meta donde seguir: el botón «Abrir WhatsApp» abre el chat en el
+//     WhatsApp de quien atiende, y «✔ Marcar atendida» saca la conversación de la lista de espera;
+//   · «➕ Crear lead» guarda a la persona en Contactos con el mismo addContact del formulario (fuente «WhatsApp»);
+//   · no se borran desde aquí (se administran en TutorBox → Base de contactos → Bandeja).
+// Orden de la lista: primero quien espera y todavía se le puede responder desde aquí, luego quien espera con la
+// ventana cerrada, luego el resto.
 //
 // Replaces the never-finished browser-only social.js. The CRM never talks to
 // Meta: every call goes to the TutorBox Cloud Function `socialInbox`
@@ -22,8 +31,11 @@ const Inbox = {
     me: null,
     selected: null,
     messages: [],
+    campaigns: [],     // WhatsApp: campañas que recibió la persona de la conversación abierta
+    leads: null,       // WhatsApp: teléfono (10 dígitos) → contacto del CRM, para saber si ya es lead
+    leadsAt: 0,
     since: 0,
-    filter: 'todos',   // todos | pendientes | fb | ig
+    filter: 'todos',   // todos | pendientes | fb | ig | wa
     search: '',
     pollTimer: null,
     badgeTimer: null,
@@ -59,6 +71,33 @@ function inboxTime(ms) {
     return today
         ? d.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })
         : d.toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+// ── canales ──────────────────────────────────────────────────────────────
+
+const INBOX_CHANNELS = {
+    fb: { icon: '📘', label: 'Facebook Messenger', short: 'Facebook' },
+    ig: { icon: '📸', label: 'Instagram', short: 'Instagram' },
+    wa: { icon: '🟢', label: 'WhatsApp 312 355 3902', short: 'WhatsApp' }
+};
+const inboxChan = (t) => INBOX_CHANNELS[t?.channel] || INBOX_CHANNELS.fb;
+const inboxIsWa = (t) => t?.channel === 'wa';
+const inboxWindowOpen = (t) => !!t?.lastInboundAt && Date.now() - t.lastInboundAt < INBOX_WINDOW_MS;
+
+/** 573001234567 → +57 300 123 4567 */
+function inboxPhone(wa) {
+    const d = String(wa || '').replace(/\D/g, '');
+    if (d.length === 12 && d.startsWith('57')) return `+57 ${d.slice(2, 5)} ${d.slice(5, 8)} ${d.slice(8)}`;
+    return d ? '+' + d : '';
+}
+/** El celular como lo guarda el CRM: 10 dígitos, sin el 57. */
+const inboxLocalPhone = (wa) => { const d = String(wa || '').replace(/\D/g, ''); return d.length === 12 && d.startsWith('57') ? d.slice(2) : d; };
+const inboxPhoneKey = (p) => String(p || '').replace(/\D/g, '').slice(-10);
+
+function inboxDisplayName(t) {
+    if (t?.name) return t.name;
+    if (t?.username) return '@' + t.username;
+    return inboxIsWa(t) ? inboxPhone(t.customerId) : 'Cliente';
 }
 
 async function inboxApi(action, payload = {}) {
@@ -120,9 +159,11 @@ async function inboxLoadMessages(threadId, quiet = false) {
         const data = await inboxApi('messages', { threadId });
         if (Inbox.selected !== threadId) return;
         Inbox.messages = data.messages || [];
+        Inbox.campaigns = data.campaigns || [];
         if (data.thread) Inbox.threads.set(threadId, { id: threadId, ...Inbox.threads.get(threadId), ...data.thread });
         inboxRenderConversation();
         const t = Inbox.threads.get(threadId);
+        if (inboxIsWa(t)) inboxLoadLeads().then(() => { if (Inbox.selected === threadId) inboxRenderConversation(); });
         if (t?.unread) {
             inboxApi('read', { threadId }).catch(() => {});
             t.unread = 0;
@@ -202,11 +243,16 @@ function inboxFilteredThreads() {
         .filter(t => Inbox.filter === 'todos'
             || (Inbox.filter === 'pendientes' && t.unanswered)
             || t.channel === Inbox.filter)
-        .filter(t => !q || `${t.name || ''} ${t.username || ''} ${t.lastText || ''}`.toLowerCase().includes(q))
+        .filter(t => !q || `${t.name || ''} ${t.username || ''} ${inboxIsWa(t) ? t.customerId + ' ' + inboxLocalPhone(t.customerId) : ''} ${t.lastText || ''} ${t.note || ''}`.toLowerCase().includes(q))
         .sort((a, b) => {
-            // Waiting customers first (longest wait on top), then most recent.
+            // Waiting customers first. Among them: the ones we can still answer from here (24 h window open), longest
+            // wait on top; then the ones whose window closed, most recent first. Then everybody else, most recent first.
             if (!!a.unanswered !== !!b.unanswered) return a.unanswered ? -1 : 1;
-            if (a.unanswered) return (a.waitingSince || 0) - (b.waitingSince || 0);
+            if (a.unanswered) {
+                const ao = inboxWindowOpen(a), bo = inboxWindowOpen(b);
+                if (ao !== bo) return ao ? -1 : 1;
+                return ao ? (a.waitingSince || 0) - (b.waitingSince || 0) : (b.lastInboundAt || 0) - (a.lastInboundAt || 0);
+            }
             return (b.lastAt || 0) - (a.lastAt || 0);
         });
 }
@@ -221,14 +267,15 @@ function inboxRenderList() {
         f.innerHTML = chip('todos', 'Todos', all.length)
             + chip('pendientes', '⏳ Sin responder', all.filter(t => t.unanswered).length)
             + chip('fb', '📘 Facebook', all.filter(t => t.channel === 'fb').length)
-            + chip('ig', '📸 Instagram', all.filter(t => t.channel === 'ig').length);
+            + chip('ig', '📸 Instagram', all.filter(t => t.channel === 'ig').length)
+            + (Inbox.me?.wa || all.some(inboxIsWa) ? chip('wa', '🟢 WhatsApp', all.filter(inboxIsWa).length) : '');
     }
     const list = document.getElementById('inboxList');
     if (!list) return;
     const threads = inboxFilteredThreads();
     if (!threads.length) {
         list.innerHTML = `<div style="padding:1.5rem; color:#6b7280; font-size:0.9rem; text-align:center;">
-            ${Inbox.threads.size ? 'Nada coincide con el filtro.' : (Inbox.pages.length ? 'Todavía no hay conversaciones. Aparecen aquí apenas alguien escriba a la página o al Instagram.' : 'El Director debe conectar las páginas con 🔌 Conectar páginas.')}
+            ${Inbox.threads.size && !(Inbox.filter === 'wa' && !Inbox.search.trim()) ? 'Nada coincide con el filtro.' : (Inbox.pages.length ? (Inbox.filter === 'wa' ? 'Todavía no hay conversaciones de WhatsApp. Aparecen aquí apenas alguien le escriba al 312 355 3902.' : 'Todavía no hay conversaciones. Aparecen aquí apenas alguien escriba a la página, al Instagram o al WhatsApp 312.') : 'El Director debe conectar las páginas con 🔌 Conectar páginas.')}
         </div>`;
         return;
     }
@@ -241,17 +288,18 @@ function inboxRenderList() {
             <div onclick="inboxSelect('${inboxEsc(t.id)}')" style="display:flex; gap:0.6rem; padding:0.65rem 0.75rem; cursor:pointer; border-bottom:1px solid #f3f4f6;
                  background:${Inbox.selected === t.id ? '#eef2ff' : (t.unanswered ? '#fffbeb' : 'white')};">
                 <div style="position:relative; width:38px; flex-shrink:0; text-align:center;">${pic}
-                    <span style="position:absolute; right:-4px; bottom:-4px; font-size:0.8rem;">${t.channel === 'ig' ? '📸' : '📘'}</span>
+                    <span style="position:absolute; right:-4px; bottom:-4px; font-size:0.8rem;">${inboxChan(t).icon}</span>
                 </div>
                 <div style="flex:1; min-width:0;">
                     <div style="display:flex; justify-content:space-between; gap:0.5rem;">
-                        <b style="font-size:0.88rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${inboxEsc(t.name || (t.username ? '@' + t.username : 'Cliente'))}</b>
+                        <b style="font-size:0.88rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${inboxEsc(inboxDisplayName(t))}</b>
                         <span style="color:#9ca3af; font-size:0.72rem; white-space:nowrap;">${inboxTime(t.lastAt)}</span>
                     </div>
                     <div style="color:#6b7280; font-size:0.8rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
                         ${t.lastDir === 'out' ? '↩️ ' : ''}${inboxEsc(t.lastText || '')}
                     </div>
-                    ${t.unanswered ? `<div style="font-size:0.72rem; color:${late ? '#b91c1c' : '#b45309'}; font-weight:600;">⏳ espera ${inboxDuration(Date.now() - (t.waitingSince || t.lastAt))}</div>` : ''}
+                    ${t.unanswered ? `<div style="font-size:0.72rem; color:${late ? '#b91c1c' : '#b45309'}; font-weight:600;">⏳ espera ${inboxDuration(Date.now() - (t.waitingSince || t.lastAt))}${inboxWindowOpen(t) ? '' : ' · 🔒 más de 24 h'}</div>` : ''}
+                    ${inboxIsWa(t) && (t.optOut || t.toName) ? `<div style="font-size:0.72rem; color:#6b7280;">${t.optOut ? '🚫 pidió no recibir mensajes' : ''}${t.optOut && t.toName ? ' · ' : ''}${t.toName ? '👤 ' + inboxEsc(t.toName) : ''}</div>` : ''}
                 </div>
                 ${t.unread ? `<span style="align-self:center; background:#ef4444; color:white; border-radius:999px; padding:0 6px; font-size:0.72rem;">${t.unread}</span>` : ''}
             </div>`;
@@ -269,35 +317,60 @@ function inboxRenderConversation() {
             <div style="font-size:0.85rem;">Las que esperan respuesta aparecen primero.</div></div>`;
         return;
     }
-    const windowOpen = t.lastInboundAt && Date.now() - t.lastInboundAt < INBOX_WINDOW_MS;
+    const windowOpen = inboxWindowOpen(t);
+    const draft = box.dataset.thread === t.id ? (document.getElementById('inboxReply')?.value || '') : '';
     const msgs = Inbox.messages.map(m => {
         const out = m.dir === 'out';
         const att = (m.attachments || []).map(a => a.type === 'image' && a.url
             ? `<a href="${inboxEsc(a.url)}" target="_blank" rel="noopener"><img src="${inboxEsc(a.url)}" referrerpolicy="no-referrer" style="max-width:220px; border-radius:8px; display:block; margin-top:4px;"></a>`
             : `<a href="${inboxEsc(a.url)}" target="_blank" rel="noopener" style="display:block;">📎 ${inboxEsc(a.type)}</a>`).join('');
-        const who = out ? (m.via === 'external' ? '📱 Respondido fuera del CRM' : `👤 ${inboxEsc(m.agentName || '')}`) : '';
+        // crm = alguien desde aquí · external = app de Meta · tutorbox = bandeja de TutorBox · bot = respuesta automática
+        const soft = m.via === 'external' || m.via === 'bot' || m.via === 'tutorbox';
+        const who = !out ? '' : m.via === 'external' ? '📱 Respondido fuera del CRM'
+            : m.via === 'bot' ? '🤖 Respuesta automática'
+            : m.via === 'tutorbox' ? `👤 ${inboxEsc(m.agentName || '')} · desde TutorBox`
+            : `👤 ${inboxEsc(m.agentName || '')}`;
         return `
             <div style="display:flex; justify-content:${out ? 'flex-end' : 'flex-start'}; margin:0.35rem 0;">
-                <div style="max-width:70%; background:${out ? (m.via === 'external' ? '#e0f2fe' : '#4f46e5') : '#f3f4f6'}; color:${out && m.via !== 'external' ? 'white' : '#111827'};
+                <div style="max-width:70%; background:${m.failed ? '#fee2e2' : out ? (soft ? '#e0f2fe' : '#4f46e5') : '#f3f4f6'}; color:${out && !soft && !m.failed ? 'white' : '#111827'};
                             padding:0.5rem 0.75rem; border-radius:12px; font-size:0.9rem; white-space:pre-wrap; word-wrap:break-word;">
-                    ${inboxEsc(m.text || '')}${att}
+                    ${m.failed ? '<div style="font-size:0.72rem; color:#b91c1c; font-weight:600;">⚠️ No se envió</div>' : ''}${inboxEsc(m.text || '')}${att}
                     <div style="font-size:0.68rem; opacity:0.75; margin-top:3px; text-align:right;">${who ? who + ' · ' : ''}${inboxTime(m.at)}</div>
                 </div>
             </div>`;
     }).join('');
+    const wa = inboxIsWa(t);
+    const lead = wa && Inbox.leads ? Inbox.leads.get(inboxPhoneKey(t.customerId)) : null;
+    const pill = 'padding:0.2rem 0.6rem; border-radius:999px; font-size:0.78rem; font-weight:600;';
+    const waBar = !wa ? '' : `
+        ${t.optOut ? `<span style="background:#f3f4f6; color:#374151; ${pill}">🚫 Pidió no recibir mensajes</span>` : ''}
+        ${lead ? `<span title="Ya está en Contactos" style="background:#dcfce7; color:#166534; ${pill}">✅ Lead · ${inboxEsc(lead.status || 'Nuevo')}</span>`
+            : (Inbox.leads ? `<button onclick="inboxLeadOpen()" style="background:#4f46e5; color:white; border:none; border-radius:6px; padding:0.25rem 0.6rem; cursor:pointer; font-size:0.8rem;">➕ Crear lead</button>` : '')}
+        ${t.unanswered ? `<button onclick="inboxDone()" title="Ya le respondiste por otro medio (tu WhatsApp, una llamada): deja de aparecer como «sin responder»" style="background:white; border:1px solid #d1d5db; border-radius:6px; padding:0.25rem 0.6rem; cursor:pointer; font-size:0.8rem;">✔ Marcar atendida</button>` : ''}`;
+    const sub = wa
+        ? `${inboxChan(t).label}${t.toName ? ` · a cargo de ${inboxEsc(t.toName)}` : ''}${t.lastAgent ? ` · última respuesta: ${inboxEsc(t.lastAgent)}` : ''}`
+        : `${inboxChan(t).label}${t.lastAgent ? ` · última respuesta: ${inboxEsc(t.lastAgent)}` : ''}`;
+    const sentLine = wa && Inbox.campaigns.length
+        ? `<div style="text-align:center; margin:0.2rem 0 0.6rem;"><span style="background:#fef9c3; color:#854d0e; border-radius:999px; padding:0.15rem 0.7rem; font-size:0.75rem;">📣 Recibió: ${Inbox.campaigns.map(c => `${inboxEsc(c.name)} (${new Date(c.at).toLocaleDateString('es-CO', { day: 'numeric', month: 'short' })})`).join(' · ')}</span></div>`
+        : '';
+    const noteLine = wa && t.note
+        ? `<div style="background:#f9fafb; border-left:3px solid #d1d5db; color:#374151; font-size:0.8rem; padding:0.35rem 0.6rem; margin-bottom:0.6rem;">📝 Nota del equipo: ${inboxEsc(t.note)}</div>`
+        : '';
     box.innerHTML = `
-        <div style="padding:0.7rem 1rem; border-bottom:1px solid #f3f4f6; display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+        <div style="padding:0.7rem 1rem; border-bottom:1px solid #f3f4f6; display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
             <div>
-                <b>${t.channel === 'ig' ? '📸' : '📘'} ${inboxEsc(t.name || (t.username ? '@' + t.username : 'Cliente'))}</b>
+                <b>${inboxChan(t).icon} ${inboxEsc(inboxDisplayName(t))}</b>
                 ${t.username ? `<span style="color:#6b7280; font-size:0.85rem;"> @${inboxEsc(t.username)}</span>` : ''}
-                <div style="color:#9ca3af; font-size:0.75rem;">${t.channel === 'ig' ? 'Instagram' : 'Facebook Messenger'}${t.lastAgent ? ` · última respuesta: ${inboxEsc(t.lastAgent)}` : ''}</div>
+                ${wa && t.name ? `<span style="color:#6b7280; font-size:0.85rem;"> ${inboxPhone(t.customerId)}</span>` : ''}
+                <div style="color:#9ca3af; font-size:0.75rem;">${sub}</div>
             </div>
-            <div style="display:flex; gap:0.4rem; align-items:center;">
-                ${t.unanswered ? `<span style="background:#fee2e2; color:#991b1b; padding:0.2rem 0.6rem; border-radius:999px; font-size:0.78rem; font-weight:600;">⏳ espera ${inboxDuration(Date.now() - (t.waitingSince || t.lastAt))}</span>` : ''}
-                ${Inbox.me?.isAdmin ? `<button onclick="inboxDeleteThread()" title="Eliminar conversación (solicitud de borrado de datos)" style="background:none; border:1px solid #fecaca; color:#b91c1c; border-radius:6px; padding:0.15rem 0.45rem; cursor:pointer;">🗑</button>` : ''}
+            <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap; justify-content:flex-end;">
+                ${t.unanswered ? `<span style="background:#fee2e2; color:#991b1b; ${pill}">⏳ espera ${inboxDuration(Date.now() - (t.waitingSince || t.lastAt))}</span>` : ''}
+                ${waBar}
+                ${Inbox.me?.isAdmin && !wa ? `<button onclick="inboxDeleteThread()" title="Eliminar conversación (solicitud de borrado de datos)" style="background:none; border:1px solid #fecaca; color:#b91c1c; border-radius:6px; padding:0.15rem 0.45rem; cursor:pointer;">🗑</button>` : ''}
             </div>
         </div>
-        <div id="inboxMessages" style="flex:1; overflow-y:auto; padding:0.75rem 1rem;">${msgs || '<div style="color:#9ca3af;">Cargando…</div>'}</div>
+        <div id="inboxMessages" style="flex:1; overflow-y:auto; padding:0.75rem 1rem;">${noteLine}${sentLine}${msgs || '<div style="color:#9ca3af;">Cargando…</div>'}</div>
         <div style="border-top:1px solid #f3f4f6; padding:0.6rem;">
             ${windowOpen ? `
             <div style="display:flex; gap:0.5rem;">
@@ -305,12 +378,21 @@ function inboxRenderConversation() {
                           onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); inboxSend();}"
                           style="flex:1; resize:vertical; padding:0.5rem; border:1px solid #e5e7eb; border-radius:8px; font-family:inherit;"></textarea>
                 <button id="inboxSendBtn" class="btn btn-primary" onclick="inboxSend()">Enviar</button>
+            </div>` : wa ? `
+            <div style="background:#fff7ed; color:#9a3412; border-radius:8px; padding:0.6rem 0.8rem; font-size:0.85rem; display:flex; gap:0.75rem; align-items:center; justify-content:space-between; flex-wrap:wrap;">
+                <div style="flex:1; min-width:240px;">⏰ Pasaron más de 24 horas desde su último mensaje: WhatsApp ya no deja responder desde el 312.
+                    Escríbele desde tu WhatsApp y después marca la conversación como atendida.</div>
+                <a href="https://wa.me/${inboxEsc(t.customerId)}" target="_blank" rel="noopener"
+                   style="background:#16a34a; color:white; text-decoration:none; border-radius:8px; padding:0.5rem 0.9rem; font-weight:600; white-space:nowrap;">🟢 Abrir WhatsApp</a>
             </div>` : `
             <div style="background:#fff7ed; color:#9a3412; border-radius:8px; padding:0.6rem 0.8rem; font-size:0.85rem;">
                 ⏰ Pasaron más de 24 horas desde el último mensaje del cliente. Meta no permite responder desde aquí:
                 respóndele desde la app de ${t.channel === 'ig' ? 'Instagram' : 'Facebook / Business Suite'} o espera a que vuelva a escribir.
             </div>`}
         </div>`;
+    box.dataset.thread = t.id;
+    const reply = document.getElementById('inboxReply');
+    if (reply && draft) reply.value = draft;
     const m = document.getElementById('inboxMessages');
     if (m) m.scrollTop = m.scrollHeight;
 }
@@ -320,6 +402,7 @@ function inboxRenderConversation() {
 window.inboxSelect = function(threadId) {
     Inbox.selected = threadId;
     Inbox.messages = [];
+    Inbox.campaigns = [];
     inboxRenderList();
     inboxRenderConversation();
     inboxLoadMessages(threadId);
@@ -333,6 +416,7 @@ window.inboxSend = async function() {
     if (btn) { btn.disabled = true; btn.textContent = '⏳'; }
     try {
         const { message } = await inboxApi('send', { threadId: Inbox.selected, text });
+        if (input) input.value = '';
         Inbox.messages.push(message);
         const t = Inbox.threads.get(Inbox.selected);
         if (t) Object.assign(t, { lastText: text, lastAt: message.at, lastDir: 'out', unanswered: false, waitingSince: null, unread: 0, lastAgent: message.agentName });
@@ -343,6 +427,132 @@ window.inboxSend = async function() {
     } catch (err) {
         window.showNotification?.('❌ No se envió: ' + err.message, 'error');
         if (btn) { btn.disabled = false; btn.textContent = 'Enviar'; }
+    }
+};
+
+// ── WhatsApp: atendida + lead ────────────────────────────────────────────
+
+// «Atendida»: ya se le respondió por otro medio (el WhatsApp de quien atiende, una llamada).
+window.inboxDone = async function() {
+    const t = Inbox.selected && Inbox.threads.get(Inbox.selected);
+    if (!t || !inboxIsWa(t)) return;
+    try {
+        const { thread } = await inboxApi('done', { threadId: t.id });
+        Object.assign(t, thread || {}, { unanswered: false, waitingSince: null, unread: 0 });
+        inboxRenderConversation();
+        inboxRenderList();
+        inboxRenderHeader();
+        inboxUpdateBadge();
+        window.showNotification?.('✔ Conversación marcada como atendida', 'success');
+    } catch (err) {
+        window.showNotification?.('❌ ' + err.message, 'error');
+    }
+};
+
+// Teléfonos que ya están en Contactos (se vuelve a leer cada 2 minutos, o al forzar).
+async function inboxLoadLeads(force = false) {
+    if (!force && Inbox.leads && Date.now() - Inbox.leadsAt < 120e3) return Inbox.leads;
+    try {
+        const contacts = await window.FirebaseData.getAllContacts();
+        const map = new Map();
+        for (const c of contacts || []) {
+            const k = inboxPhoneKey(c?.phone);
+            if (k.length === 10) map.set(k, c);
+        }
+        Inbox.leads = map;
+        Inbox.leadsAt = Date.now();
+    } catch (err) {
+        console.warn('inbox leads:', err.message);
+    }
+    return Inbox.leads;
+}
+
+function inboxFormOptions(selectId, fallback) {
+    const found = [...(document.getElementById(selectId)?.options || [])].map(o => o.value).filter(v => v && v !== 'CONVENIO');
+    return found.length ? found : fallback;
+}
+
+window.inboxLeadOpen = function() {
+    const t = Inbox.selected && Inbox.threads.get(Inbox.selected);
+    if (!t || !inboxIsWa(t)) return;
+    document.getElementById('inboxLeadModal')?.remove();
+    const sources = ['WhatsApp', ...inboxFormOptions('contactSource', ['Facebook', 'Instagram', 'Google', 'Referido', 'Volante', 'Pasando por la sede'])];
+    const places = inboxFormOptions('contactLocation', ['Pereira', 'Dosquebradas', 'La Virginia', 'Santa Rosa', 'Otro']);
+    const lastIn = [...Inbox.messages].reverse().find(m => m.dir === 'in' && m.text);
+    const notes = `Escribió al WhatsApp 312.${lastIn ? ` Último mensaje: «${lastIn.text.slice(0, 200)}»` : ''}`;
+    const field = 'width:100%; padding:0.45rem 0.6rem; border:1px solid #e5e7eb; border-radius:6px; font-family:inherit; margin:0.2rem 0 0.7rem;';
+    document.getElementById('socialMediaContainer').insertAdjacentHTML('beforeend', `
+        <div id="inboxLeadModal" style="position:fixed; inset:0; background:rgba(0,0,0,0.5); display:flex; align-items:center; justify-content:center; z-index:1000;">
+            <div style="background:white; border-radius:10px; padding:1.5rem; width:92%; max-width:460px; max-height:90vh; overflow-y:auto;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.8rem;">
+                    <h3 style="margin:0;">➕ Crear lead desde WhatsApp</h3>
+                    <button onclick="document.getElementById('inboxLeadModal').remove()" style="background:none; border:none; font-size:1.4rem; cursor:pointer;">✖</button>
+                </div>
+                <label style="font-size:0.85rem; font-weight:600;">Nombre</label>
+                <input id="inboxLeadName" type="text" maxlength="80" value="${inboxEsc(t.name || '')}" style="${field}">
+                <label style="font-size:0.85rem; font-weight:600;">Celular</label>
+                <input id="inboxLeadPhone" type="text" maxlength="15" value="${inboxEsc(inboxLocalPhone(t.customerId))}" style="${field}">
+                <label style="font-size:0.85rem; font-weight:600;">¿Cómo se enteró?</label>
+                <select id="inboxLeadSource" style="${field}">${sources.map(v => `<option value="${inboxEsc(v)}">${inboxEsc(v)}</option>`).join('')}</select>
+                <label style="font-size:0.85rem; font-weight:600;">¿Dónde vive?</label>
+                <select id="inboxLeadPlace" style="${field}"><option value="">Seleccionar...</option>${places.map(v => `<option value="${inboxEsc(v)}">${inboxEsc(v)}</option>`).join('')}</select>
+                <label style="font-size:0.85rem; font-weight:600;">Notas</label>
+                <textarea id="inboxLeadNotes" rows="3" maxlength="600" style="${field}">${inboxEsc(notes)}</textarea>
+                <div id="inboxLeadError" style="color:#b91c1c; font-size:0.85rem; min-height:1.2rem;"></div>
+                <div style="display:flex; justify-content:flex-end; gap:0.5rem;">
+                    <button class="btn" onclick="document.getElementById('inboxLeadModal').remove()" style="background:#e5e7eb;">Cancelar</button>
+                    <button class="btn btn-primary" id="inboxLeadSaveBtn" onclick="inboxLeadSave()">Guardar lead</button>
+                </div>
+            </div>
+        </div>`);
+    document.getElementById('inboxLeadName')?.focus();
+};
+
+window.inboxLeadSave = async function() {
+    const v = (id) => (document.getElementById(id)?.value || '').trim();
+    const out = document.getElementById('inboxLeadError');
+    const btn = document.getElementById('inboxLeadSaveBtn');
+    if (!out || btn?.disabled) return;
+    const contact = {
+        name: v('inboxLeadName'),
+        phone: v('inboxLeadPhone').replace(/\D/g, ''),
+        email: '',
+        source: v('inboxLeadSource'),
+        location: v('inboxLeadPlace'),
+        notes: v('inboxLeadNotes'),
+        date: new Date().toISOString().split('T')[0],
+        time: new Date().toLocaleTimeString(),
+        status: 'Nuevo'
+    };
+    if (!contact.name) { out.textContent = 'Escribe el nombre.'; return; }
+    if (contact.phone.length < 10) { out.textContent = 'El celular debe tener 10 dígitos.'; return; }
+    if (!contact.location) { out.textContent = 'Elige dónde vive.'; return; }
+    btn.disabled = true;
+    btn.textContent = '⏳ Guardando…';
+    try {
+        // Otra persona pudo crearlo mientras el formulario estaba abierto
+        const leads = await inboxLoadLeads(true);
+        const dup = leads?.get(inboxPhoneKey(contact.phone));
+        if (dup) {
+            out.textContent = `Ese celular ya está en Contactos: ${dup.name || ''} (${dup.status || 'Nuevo'}).`;
+            btn.disabled = false;
+            btn.textContent = 'Guardar lead';
+            inboxRenderConversation();
+            return;
+        }
+        const saved = await window.FirebaseData.addContact(contact);
+        Inbox.leads?.set(inboxPhoneKey(contact.phone), saved);
+        document.getElementById('inboxLeadModal')?.remove();
+        inboxRenderConversation();
+        window.showNotification?.(`✅ Lead guardado: ${saved.name}`, 'success');
+        setTimeout(() => {
+            if (typeof updateStats === 'function') updateStats();
+            if (typeof updateLeadsTable === 'function') updateLeadsTable();
+        }, 500);
+    } catch (err) {
+        out.textContent = 'No se guardó: ' + err.message;
+        btn.disabled = false;
+        btn.textContent = 'Guardar lead';
     }
 };
 
@@ -392,17 +602,17 @@ window.inboxShowStats = async function(days = 7) {
             <tr style="border-top:1px solid #f3f4f6;">
                 <td style="padding:0.45rem;">${a.id === '__external' ? '📱 <i>Fuera del CRM</i> (app / Business Suite)' : '👤 ' + inboxEsc(a.name)}</td>
                 <td style="padding:0.45rem; text-align:right;"><b>${a.replies}</b></td>
-                <td style="padding:0.45rem; text-align:right;">${a.fb || 0} / ${a.ig || 0}</td>
+                <td style="padding:0.45rem; text-align:right;">${a.fb || 0} / ${a.ig || 0} / ${a.wa || 0}</td>
                 <td style="padding:0.45rem; text-align:right;">${inboxDuration(a.avgMs)}</td>
                 <td style="padding:0.45rem; text-align:right;">${inboxDuration(a.maxMs || null)}</td>
                 <td style="padding:0.45rem; text-align:right; color:#6b7280;">${inboxAgo(a.lastAt)}</td>
             </tr>`).join('');
-        const waiting = s.waiting.map(w => `<li>${w.channel === 'ig' ? '📸' : '📘'} ${inboxEsc(w.name)} — espera <b>${inboxDuration(Date.now() - (w.waitingSince || Date.now()))}</b></li>`).join('');
+        const waiting = s.waiting.map(w => `<li>${inboxChan(w).icon} ${inboxEsc(/^wa_\d+$/.test(w.name) ? inboxPhone(w.name.slice(3)) : w.name)} — espera <b>${inboxDuration(Date.now() - (w.waitingSince || Date.now()))}</b></li>`).join('');
         document.getElementById('inboxStatsBody').innerHTML = `
             <table style="width:100%; border-collapse:collapse; font-size:0.88rem; color:#111827;">
                 <thead><tr style="background:#f9fafb; text-align:left;">
                     <th style="padding:0.45rem;">Quién</th><th style="padding:0.45rem; text-align:right;">Respuestas</th>
-                    <th style="padding:0.45rem; text-align:right;">FB / IG</th><th style="padding:0.45rem; text-align:right;">Tiempo medio</th>
+                    <th style="padding:0.45rem; text-align:right;">FB / IG / WA</th><th style="padding:0.45rem; text-align:right;">Tiempo medio</th>
                     <th style="padding:0.45rem; text-align:right;">Peor espera</th><th style="padding:0.45rem; text-align:right;">Última</th>
                 </tr></thead>
                 <tbody>${rows || '<tr><td colspan="6" style="padding:0.8rem; color:#6b7280;">Nadie ha respondido en este periodo.</td></tr>'}</tbody>
@@ -499,4 +709,4 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 2000);
 });
 
-console.log('✅ inbox.js loaded — 💬 Mensajes (Facebook + Instagram) via TutorBox socialInbox');
+console.log('✅ inbox.js loaded — 💬 Mensajes (Facebook + Instagram + WhatsApp) via TutorBox socialInbox');
