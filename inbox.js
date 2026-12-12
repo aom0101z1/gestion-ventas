@@ -242,6 +242,7 @@ function inboxFilteredThreads() {
     return [...Inbox.threads.values()]
         .filter(t => Inbox.filter === 'todos'
             || (Inbox.filter === 'pendientes' && t.unanswered)
+            || (Inbox.filter.startsWith('promo:') && t.promo === Inbox.filter.slice(6))
             || t.channel === Inbox.filter)
         .filter(t => !q || `${t.name || ''} ${t.username || ''} ${inboxIsWa(t) ? t.customerId + ' ' + inboxLocalPhone(t.customerId) : ''} ${t.lastText || ''} ${t.note || ''}`.toLowerCase().includes(q))
         .sort((a, b) => {
@@ -268,7 +269,12 @@ function inboxRenderList() {
             + chip('pendientes', '⏳ Sin responder', all.filter(t => t.unanswered).length)
             + chip('fb', '📘 Facebook', all.filter(t => t.channel === 'fb').length)
             + chip('ig', '📸 Instagram', all.filter(t => t.channel === 'ig').length)
-            + (Inbox.me?.wa || all.some(inboxIsWa) ? chip('wa', '🟢 WhatsApp', all.filter(inboxIsWa).length) : '');
+            + (Inbox.me?.wa || all.some(inboxIsWa) ? chip('wa', '🟢 WhatsApp', all.filter(inboxIsWa).length) : '')
+            // 🎁 11 dic 2026 — un botón por promoción: las personas que respondieron una campaña de WhatsApp de esa
+            // promoción (el servidor pone el nombre en la fila; quien pidió salir no lo lleva). El nombre solo trae
+            // letras, números, espacios, puntos y guiones, y aquí se vuelve a comprobar antes de ponerlo en el botón.
+            + [...new Set(all.map(t => t.promo).filter(p => /^[\p{L}\p{N} .-]{1,40}$/u.test(p || '')))].sort()
+                .map(p => chip('promo:' + p, '🎁 ' + inboxEsc(p), all.filter(t => t.promo === p).length)).join('');
     }
     const list = document.getElementById('inboxList');
     if (!list) return;
