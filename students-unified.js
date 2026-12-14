@@ -30,6 +30,10 @@
 // in CRM Storage (receipts/{studentId}/…) and PRE-FILLS the existing payment modal; the person confirms
 // with its own Registrar button (processPayment stays the only payment writer). After the save,
 // saveReceiptRecord() writes paymentReceipts/{autoId} — the module's third allowed write.
+//
+// 📁 Documentación (14 dic 2026): the ficha shows the student's saved documents (level / study certificates made by
+// the founder's assistant, and any other file) — a button in the actions row and a card under the ficha. All of it
+// comes from documentacion.js (window.Documentacion, read-only); nothing is written here.
 
 (function () {
     'use strict';
@@ -147,6 +151,7 @@
         if (reload || SU.sentDay !== today()) await loadSentLog();
         if (reload || SU.receipts === null) await loadReceipts();
         if (reload || !RX.tried) await loadReact();
+        if (window.Documentacion) await window.Documentacion.load(reload); // 📁 never throws; cached one minute
         if (!$('studentsUnifiedContainer')) return;
         SU.statusCache.clear();
         computeCobros();
@@ -2243,6 +2248,9 @@
         const colegio = s.colegio ? (s.colegio.nombre || s.colegio.name || s.colegio.label || '') : '';
         const tbxHref = s.tutorboxUid
             ? `https://tutorbox.app/admin/student?uid=${encodeURIComponent(s.tutorboxUid)}&name=${encodeURIComponent(s.nombre || '')}` : '';
+        // 📁 Documentación (documentacion.js): null = this user cannot read it → no button, no card
+        const docCount = window.Documentacion ? window.Documentacion.count(s.id) : null;
+        const docHtml = docCount ? window.Documentacion.fichaHtml(s.id) : '';
 
         box.innerHTML = `
             <div class="su-card">
@@ -2271,6 +2279,7 @@
                     ${canToggle() ? `<button type="button" class="su-btn" style="background:${inactive ? '#16a34a' : '#ef4444'};" data-su="toggle">🔄 ${inactive ? 'Activar' : 'Inactivar'}</button>` : ''}
                     ${canWrite() ? `<button type="button" class="su-btn" style="background:${notes.length ? '#f59e0b' : '#8b5cf6'};" data-su="notes">📝 Notas${notes.length ? ' (' + notes.length + ')' : ''}</button>` : ''}
                     <button type="button" class="su-btn" style="background:#0f766e;" data-su="paz" title="Solo si el estado del mes es Pagado">🧾 Paz y salvo</button>
+                    ${docCount !== null ? `<button type="button" class="su-btn" style="background:#0369a1;" data-su="docs" title="Certificados y demás documentos guardados de este estudiante">📁 Documentación${docCount ? ' (' + docCount + ')' : ''}</button>` : ''}
                     <button type="button" class="su-btn" style="background:#22c55e;" data-su="wa" title="Abre WhatsApp con el recordatorio de pago">💬 WhatsApp</button>
                     ${canExceptions() ? '<button type="button" class="su-btn" style="background:#7c3aed;" data-su="exc">🏷️ Excepciones</button>' : ''}
                     <button type="button" class="su-btn" style="background:#6b7280;" data-su="refresh" title="Vuelve a leer estudiantes y pagos desde la base de datos">↻ Recargar</button>
@@ -2338,6 +2347,7 @@
                 </div>` : ''}
             </div>
 
+            ${docHtml ? `<div class="su-card" id="suDocCard">${docHtml}</div>` : ''}
             ${(() => { const semHtml = renderSemesters(s); return semHtml ? `<div class="su-card" id="suSemCard">${semHtml}</div>` : ''; })()}
             <div class="su-card" id="suGridCard">${renderGrid(s)}</div>
             ${canExceptions() ? `<div class="su-card" id="suExcCard">${renderExceptions(s)}</div>` : ''}
@@ -2851,6 +2861,12 @@
                 case 'toggle': await toggleStudent(id); break;
                 case 'notes': if (canWrite()) window.openStudentNotes?.(id); break;
                 case 'paz': await window.generatePazYSalvo?.(id); break;
+                case 'docs': { // 📁 go to the student's documents, or say there are none yet
+                    const card = $('suDocCard');
+                    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    else notify('📁 Este estudiante no tiene documentos guardados. Los certificados que hace el asistente quedan aquí solos.', 'info');
+                    break;
+                }
                 case 'wa': await window.sendPaymentReminder?.(id); break;
                 case 'exc': $('suExcCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); break;
                 case 'excGrant': await grantException(id); break;
@@ -3099,6 +3115,7 @@
         await loadSentLog();
         await loadReceipts();
         await loadReact(); // 📞 Inactivos · contactar (one small read; if its permission is not published the option stays off)
+        if (window.Documentacion) await window.Documentacion.load(); // 📁 one small read; without permission the card and the button stay off
         computeCobros();
         const last = lsGet(LS_LAST);
         SU.selectedId = last && window.StudentManager.students.has(last) ? last : null;

@@ -149,6 +149,7 @@ class PermissionEnforcer {
             // enforceSchoolButtonPermissions (school-buttons.js sets no ids)
             students: { elementId: 'studentsBtn', type: 'school' },
             studentsUnified: { elementId: 'studentsUnifiedBtn', type: 'school' }, // 🧑‍🎓 students-unified.js
+            documentacion: { elementId: 'documentacionBtn', type: 'school' }, // 📁 documentacion.js
             payments: { elementId: 'paymentsBtn', type: 'school' },
             tienda: { elementId: 'tiendaBtn', type: 'school' },
             finance: { elementId: 'financeBtn', type: 'school' },
@@ -502,6 +503,7 @@ class PermissionEnforcer {
             'Estudiantes': 'students',
             // must come AFTER 'Estudiantes': includes() matches both and the last match wins
             'Estudiantes unificado': 'studentsUnified',
+            'Documentación': 'documentacion',
             'Pagos': 'payments',
             'Tienda': 'tienda',
             'Finanzas': 'finance',
@@ -536,7 +538,7 @@ class PermissionEnforcer {
     
     // Modules that live in the 🏫 school button bar
     get schoolModules() {
-        return ['students', 'studentsUnified', 'payments', 'tienda', 'finance', 'nomina', 'groups', 'gruposActivos', 'employees', 'teachers', 'attendance'];
+        return ['students', 'studentsUnified', 'documentacion', 'payments', 'tienda', 'finance', 'nomina', 'groups', 'gruposActivos', 'employees', 'teachers', 'attendance'];
     }
 
     // Observer for school buttons. school-buttons.js REMOVES and RE-CREATES the bar

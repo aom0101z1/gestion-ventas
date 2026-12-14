@@ -42,6 +42,9 @@ function addSchoolButtons() {
         // 🧑‍🎓 ficha + pagos in one screen (students-unified.js, 23 Oct 2026). salesOk: the
         // sales role may see it when granted explicitly (read-only inside the module).
         { name: 'Estudiantes unificado', icon: '🧑‍🎓', color: '#0f766e', func: 'StudentsUnified', perm: 'studentsUnified', salesOk: true },
+        // 📁 certificates and other documents of each student (documentacion.js, 14 Dec 2026) — read-only view;
+        // directors/admins see it, the rest only when ticked in Admin → Ver Permisos.
+        { name: 'Documentación', icon: '📁', color: '#0369a1', func: 'Documentacion', perm: 'documentacion' },
         // 🧪 people sent by sales for a test class (trials.js) — badge = pending count
         { name: 'Clases de prueba', icon: '🧪', color: '#f59e0b', func: 'Trials', perm: 'trials', badge: 'trials' },
         { name: 'Pagos', icon: '💰', color: '#10b981', func: 'Payments', perm: 'payments' },
@@ -222,7 +225,7 @@ function openModule(moduleName) {
     // Create header
     container.innerHTML = `
         <div style="background: #f3f4f6; padding: 1rem; border-bottom: 1px solid #e5e7eb; display: flex; justify-content: space-between; align-items: center;">
-            <h2 style="margin: 0;">${moduleName === 'Trials' ? '🧪 Clases de prueba' : moduleName === 'StudentsUnified' ? '🧑‍🎓 Estudiantes unificado' : moduleName === 'GruposActivos' ? '📚 Grupos activos' : `📚 ${moduleName} Module`}</h2>
+            <h2 style="margin: 0;">${moduleName === 'Trials' ? '🧪 Clases de prueba' : moduleName === 'StudentsUnified' ? '🧑‍🎓 Estudiantes unificado' : moduleName === 'GruposActivos' ? '📚 Grupos activos' : moduleName === 'Documentacion' ? '📁 Documentación' : `📚 ${moduleName} Module`}</h2>
             <button onclick="document.getElementById('schoolModuleView').style.display='none'"
                     style="padding: 0.5rem 1rem; background: #dc2626; color: white; border: none; border-radius: 4px; cursor: pointer;">
                 ✖️ Cerrar

@@ -311,6 +311,14 @@
           }
         }
       }
+    },
+    "documentacion": {
+      "registros": {
+        ".read": "auth != null && (root.child('users').child(auth.uid).child('profile').child('role').val() === 'admin' || root.child('users').child(auth.uid).child('profile').child('role').val() === 'director' || auth.token.email === 'admin@ciudadbilingue.com' || root.child('users').child(auth.uid).child('permissions').child('modules').child('documentacion').val() === true)"
+      },
+      "referencias": {
+        ".read": "auth != null && (root.child('users').child(auth.uid).child('profile').child('role').val() === 'admin' || root.child('users').child(auth.uid).child('profile').child('role').val() === 'director' || auth.token.email === 'admin@ciudadbilingue.com' || root.child('users').child(auth.uid).child('permissions').child('modules').child('documentacion').val() === true)"
+      }
     }
   }
 }
