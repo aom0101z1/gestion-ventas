@@ -40,6 +40,9 @@
 
     /** PaymentConfig.semesters (payments.js calls configure() with its own table at load). */
     let CONFIG = {};
+    /** Dates that differ from the 2025–2026 pattern, for whoever loads this file WITHOUT payments.js
+     *  (TutorBox Cloud Functions, scripts). Keep equal to PaymentConfig.semesters. 16 Dic 2026. */
+    const BUILT_IN = { 2027: { semester1: { startDate: '2027-01-25', endDate: '2027-06-30' } } };
 
     // ── helpers ──────────────────────────────────────────────────────────
     const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -103,7 +106,7 @@
         const m = /^(\d{4})-([12])$/.exec(String(key || ''));
         if (!m) return null;
         const year = +m[1], n = +m[2];
-        const c = CONFIG[year] && CONFIG[year]['semester' + n];
+        const c = (CONFIG[year] && CONFIG[year]['semester' + n]) || (BUILT_IN[year] && BUILT_IN[year]['semester' + n]);
         const start = isoOf(c && c.startDate) || `${year}-${n === 1 ? '02-01' : '07-01'}`;
         const end = isoOf(c && c.endDate) || `${year}-${n === 1 ? '06-30' : '12-07'}`;
         const months = (c && Array.isArray(c.months) && c.months.length ? c.months

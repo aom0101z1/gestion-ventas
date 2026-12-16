@@ -342,7 +342,7 @@
                 : `Tu pago se vence en 2 días (${date})${parcial}. Realiza tu pago para que sigas disfrutando de tus clases 😉`; break;
             case 'today': body = `Hoy es tu día de pago${parcial}. Por favor realiza tu pago para que sigas disfrutando de tus clases 😉`; break;
             case 'late': body = `Tu mensualidad venció el ${date}${parcial}. Recuerda hacer el pago antes de tu próxima clase para que sigas disfrutando de tus clases con normalidad 🙏`; break;
-            case 'suspend': body = `Tu cuenta ha sido suspendida por falta de pago (mensualidad del ${date}${parcial}). Para reactivarla, realiza el pago y envíanos el comprobante; al ponerte al día recuperas tu cupo, tus cristales y todo lo que has ganado.`; break;
+            case 'suspend': body = `Tu cuenta ha sido suspendida por falta de pago (mensualidad del ${date}${parcial}). Para reactivarla, realiza el pago y envíanos el comprobante; al ponerte al día recuperas tu cupo, tus monedas y todo lo que has ganado.`; break;
             case 'agreement': {
                 const h = r.agreement && r.agreement.hasta ? longDate(r.agreement.hasta) : date;
                 body = `Según el acuerdo con la academia, tienes plazo hasta el ${h} para ponerte al día con tu mensualidad${parcial}. Gracias por cumplirlo y seguir disfrutando de tus clases 😉`; break;
