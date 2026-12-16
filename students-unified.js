@@ -675,6 +675,22 @@
      * (or completes it if it was partial), skipping exonerated / holiday / not-required months; starts at
      * fechaInicio (or this month) when there are no payments. Stops at next month (Mensual limit).
      */
+    /** Semester payer without an open plan → the first semester (current or later) with nothing paid. */
+    function nextSemesterFor(s) {
+        const SP = window.SemesterPlan;
+        if (!SP || typeof window.getSemesterIndex !== 'function') return null;
+        const recs = studentPaymentRecords(s.id).filter(p => p.status !== 'cancelled' && tuitionOf(p) > 0)
+            .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+        const last = recs[recs.length - 1];
+        const bySemester = s.tipoPago === 'SEMESTRAL' || (last && last.paymentType === 'academicSemester');
+        if (!bySemester) return null;
+        const mine = window.getSemesterIndex()[s.id] || {};
+        const t = today();
+        const key = SP.keys().map(k => SP.info(k)).filter(i => i && i.end >= t)
+            .sort((a, b) => a.start.localeCompare(b.start))[0];
+        return key && !mine[key.key] ? { key: key.key, name: key.name } : null; // only the semester that is running or comes next
+    }
+
     function suggestMonths(s, amount) {
         const out = { months: [], leftover: 0, partial: false, notes: [] };
         if (s.tipoPago === 'POR_HORAS' || s.modalidad === 'Privadas') {
@@ -690,6 +706,16 @@
             out.semester = semOpen;
             out.notes.push(`Este estudiante paga en contados: ${window.SemesterPlan.describe(semOpen)}. Este pago se registra como contado del semestre.`);
             if (Number(amount) > semOpen.balance) out.notes.push(`El comprobante trae ${money(Number(amount) - semOpen.balance)} más que el saldo del semestre (${money(semOpen.balance)}): si es matrícula, libro u otro, márcalo en «Artículos adicionales».`);
+            return out;
+        }
+        // 🎓 16 Dic 2026 (fundador: «me pone a volver a seleccionar semestre, valor, etc»): quien paga por
+        // SEMESTRE (ficha «Semestral», o su último pago fue un semestre) y no tiene plan abierto → este dinero
+        // abre el semestre siguiente, no es una mensualidad. Antes se leía el valor de la ficha (el del
+        // semestre) como mensualidad y se proponía «abono de noviembre».
+        const semNew = nextSemesterFor(s);
+        if (semNew) {
+            out.semesterNew = semNew;
+            out.notes.push(`Paga por semestre: el formulario se abre en ${semNew.name} con el valor del comprobante como pago completo. Si es un contado, allá eliges 2 o 3 contados.`);
             return out;
         }
         const monthly = Number(window.getStudentMonthlyTotal?.(s)) || 0;
@@ -1027,7 +1053,7 @@
         $('suRcChecks').innerHTML = `<ul class="su-rc-checks">${checks.map(c =>
             `<li class="su-rc-${c.level}">${RC_ICON[c.level]} ${esc(c.text)}</li>`).join('')}</ul>`;
         const sug = d.amount > 0 ? suggestMonths(s, d.amount) : null;
-        $('suRcMonths').innerHTML = sug ? `<div class="su-rc-months">🗓️ <b>${sug.semester ? 'Qué cubre:' : 'Meses que cubre:'}</b> ${sug.semester ? `🎓 contado del ${esc(sug.semester.name)}` : sug.months.length
+        $('suRcMonths').innerHTML = sug ? `<div class="su-rc-months">🗓️ <b>${sug.semester || sug.semesterNew ? 'Qué cubre:' : 'Meses que cubre:'}</b> ${sug.semester ? `🎓 contado del ${esc(sug.semester.name)}` : sug.semesterNew ? `🎓 ${esc(sug.semesterNew.name)}` : sug.months.length
             ? sug.months.map(m => `${m.mes} ${m.y}${m.completes ? ' (completa abono)' : ''}`).join(', ') + (sug.partial ? ' — <b>abono parcial</b>' : '')
             : '—'}${sug.notes.map(n => `<div class="su-muted" style="font-size:0.78rem;margin-top:0.2rem;">${esc(n)}</div>`).join('')}</div>` : '';
         const stops = checks.filter(c => c.level === 'stop').length;
@@ -1063,6 +1089,29 @@
             if (amt && d.amount > 0) {
                 amt.value = '$' + Math.min(d.amount, sug.semester.balance).toLocaleString('es-CO');
                 window.SemForm.recalc();
+            }
+        } else if (!hourly && sug.semesterNew && window.SemForm) {
+            // 🎓 semester payer, new semester: open it with the comprobante as the whole semester
+            const pt = $('paymentType');
+            if (pt) { pt.value = 'academicSemester'; window.handlePaymentTypeChange?.(); }
+            const ss = $('academicSemesterSelect');
+            if (ss) { ss.value = sug.semesterNew.key; window.selectAcademicSemester?.(); }
+            const tot = $('semTotal');
+            if (tot && d.amount > 0) {
+                if (!tot.readOnly) {            // agreed value (2027): the comprobante is the semester
+                    tot.value = '$' + d.amount.toLocaleString('es-CO');
+                    window.SemForm.recalc();
+                } else {                        // official price: less than it = first contado
+                    const official = window.parseCurrencyValue ? window.parseCurrencyValue(tot.value) : 0;
+                    if (official > 0 && d.amount < official) {
+                        window.SemForm.setOf(2);
+                        const amt = $('semAmtT');
+                        if (amt) { amt.value = '$' + d.amount.toLocaleString('es-CO'); window.SemForm.recalc(); }
+                        notes.push(`El comprobante (${money(d.amount)}) es menos que el semestre (${money(official)}): lo puse como contado 1 de 2. Falta la fecha del contado 2.`);
+                    } else if (official > 0 && d.amount > official) {
+                        notes.push(`El comprobante trae ${money(d.amount - official)} más que el semestre: si es matrícula, libro u otro, márcalo en «Artículos adicionales».`);
+                    }
+                }
             }
         } else if (!hourly && sug.months.length) {
             const pt = $('paymentType');
@@ -1105,7 +1154,7 @@
         if (form) {
             form.insertAdjacentHTML('afterbegin', `
                 <div class="su-rc-banner">📎 <b>Datos tomados del comprobante</b> — ${esc(d.provider)} · ${money(d.amount)} · ref ${esc(d.reference || '—')} · ${esc(d.dateIso || 'sin fecha')}<br>
-                    🗓️ ${sug.semester ? `🎓 contado del ${esc(sug.semester.name)}` : sug.months.length ? esc(sug.months.map(m => `${m.mes} ${m.y}`).join(', ')) : 'elige el/los mes(es)'}
+                    🗓️ ${sug.semester ? `🎓 contado del ${esc(sug.semester.name)}` : sug.semesterNew ? `🎓 ${esc(sug.semesterNew.name)}` : sug.months.length ? esc(sug.months.map(m => `${m.mes} ${m.y}`).join(', ')) : 'elige el/los mes(es)'}
                     ${[...sug.notes, ...notes].map(n => `<div style="font-size:0.8rem;margin-top:0.2rem;">⚠️ ${esc(n)}</div>`).join('')}
                     <div style="margin-top:0.35rem;font-weight:700;">Revisa y confirma con «Registrar Pago» (abajo). Si cancelas, no se registra nada.</div>
                 </div>`);

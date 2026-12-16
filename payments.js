@@ -3008,6 +3008,8 @@ function renderPaymentModal(student) {
                             <option value="">Seleccionar...</option>
                             ${PaymentConfig.semesterYears().map(y => [1, 2].map(n => {
                                 const si = window.SemesterPlan ? window.SemesterPlan.info(`${y}-${n}`) : null;
+                                // 16 Dic 2026 (fundador): los semestres que ya terminaron (2025, 2026) no se ofrecen; sus pagos siguen guardados
+                                if (si ? si.end < window.SemForm._today() : y < 2027) return '';
                                 const span = si ? `${window.SemesterPlan.fmtDate(si.start).replace(/ \d{4}$/, '')} – ${window.SemesterPlan.fmtDate(si.end).replace(/ \d{4}$/, '')}` : (n === 1 ? 'Feb-Jun' : 'Jul-Dic');
                                 return `<option value="${y}-${n}">Semestre ${n} ${y} (${span})</option>`;
                             }).join('')).join('')}
@@ -3704,6 +3706,8 @@ window.SemForm = {
         if (!PM || !PM.loaded || !student) return { value: 0, locked: false, manualYear: null };
         const manualYear = PM.manualYearSelected();
         const expected = PM.expectedBase(student, months);
+        // 16 Dic 2026: in a «Semestral» ficha the value IS the semester (it was multiplied by the months: $850.000 → $4.250.000)
+        if (manualYear && student.tipoPago === 'SEMESTRAL') return { value: (Number(student.valor) || 0) + (Number(student.valor2) || 0), locked: false, manualYear };
         if (manualYear || expected === null) return { value: expected || 0, locked: false, manualYear };
         const sel = this._el('basePromoSelect');
         const promo = sel?.value ? PM.promotions.get(sel.value) : null;
