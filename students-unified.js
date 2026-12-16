@@ -2627,7 +2627,7 @@
         const totalAll = recs.reduce((a, p) => a + (Number(p.amount) || 0), 0);
         const header = `
             <div class="su-row-between">
-                <h4 class="su-h4" style="margin:0;">Pagos registrados (${recs.length}) · ${money(totalAll)}</h4>
+                <h4 class="su-h4" style="margin:0;">Pagos registrados (${ordered.length}) · ${money(totalAll)}</h4>
                 <span class="su-muted" style="font-size:0.75rem;" title="El módulo de Pagos descarta los pagos anulados al cargar; por eso tampoco aparecen aquí.">ⓘ los anulados no aparecen</span>
             </div>`;
         if (!recs.length) return header + '<div class="su-empty">Sin pagos registrados.</div>';
@@ -2646,7 +2646,48 @@
                     : (g.items[0].installment && g.items[0].installment !== '1/1' ? `cuota ${g.items[0].installment}` : '');
                 semHead = `🎓 ${si.name}${cuota ? ' · ' + cuota : ''} · <b>${money(gTotal)}</b> <span style="font-weight:400;">— un solo pago, guardado en ${g.items.length} registros (uno por mes${g.items[0].mixedGroupId ? ' y por forma de pago' : ''})</span>`;
             }
-            const head = multi ? `<tr class="su-grouphead"><td colspan="8">${semHead || `${esc(kind || 'Grupo')} · ${g.items.length} registros · ${money(gTotal)}`}</td></tr>` : '';
+            // 🎓 16 Dic 2026 (fundador: «aparecen 5 pagos por 190.000… un solo pago por el semestre»): el pago de
+            // semestre se muestra en UNA fila con su valor completo. Los registros por mes siguen guardados (la
+            // cobranza los lee) y se pueden desplegar con «ver detalle».
+            let semRow = '';
+            const gid = String(g.key).replace(/[^\w-]/g, '');
+            if (semHead) {
+                const si = window.SemesterPlan.info(semKey);
+                const f = g.items[0], sd = f.semester;
+                const byMonth = [...g.items].sort((a, b) => (Number(a.year) - Number(b.year)) || (MESES.indexOf(a.month) - MESES.indexOf(b.month)));
+                const mFirst = byMonth[0], mLast = byMonth[byMonth.length - 1];
+                const cuota = sd ? (Number(sd.of) > 1 ? `contado ${sd.n} de ${sd.of}` : 'pago completo')
+                    : (f.installment && f.installment !== '1/1' ? `cuota ${f.installment}` : 'pago completo');
+                const extras = [];
+                g.items.forEach(p => (Array.isArray(p.lineItems) ? p.lineItems : []).forEach(li => {
+                    if (li.amount && !/mensualidad|semestre/i.test(li.concept || '')) extras.push(`${li.concept} ${money(li.amount)}`);
+                }));
+                const notes = [...new Set(g.items.map(p => String(p.notes || '').replace(/^\[Pago Mixto[^\]]*\]\s*/, '')).filter(Boolean))];
+                const how = new Map();
+                g.items.forEach(p => { const k = `${p.method || '—'}${p.bank ? ' · ' + p.bank : ''}`; how.set(k, (how.get(k) || 0) + (Number(p.amount) || 0)); });
+                const howTxt = [...how.entries()].map(([k, v]) => how.size > 1 ? `${esc(k)} ${money(v)}` : esc(k)).join('<br>');
+                const invs = new Map();
+                g.items.forEach(p => { if (p.invoiceNumber && !invs.has(p.invoiceNumber)) invs.set(p.invoiceNumber, p.id); });
+                const invTxt = invs.size ? [...invs.entries()].map(([n, pid]) => `<button type="button" class="su-linkbtn" data-su="inv" data-pid="${esc(pid)}" title="Ver la factura">🧾 ${esc(n)}</button>`).join('<br>')
+                    : '<span class="su-muted">—</span>';
+                const rcP = g.items.find(p => SU.receiptByPayment.get(p.id));
+                const rcOne = rcP ? ` <button type="button" class="su-icon" data-su="rcView" data-pid="${esc(rcP.id)}" title="Ver comprobante">📎</button>` : '';
+                const delAll = owner && sd ? `<button type="button" class="su-icon" data-su="delPay" data-pid="${esc(f.id)}" title="Anular TODO este pago y su factura (solo admin@)">🗑️</button>` : '';
+                semRow = `<tr style="background:#faf5ff;">
+                    <td>${fmtDateTime(f.date)}</td>
+                    <td>${esc(mFirst.month || '')} – ${esc(mLast.month || '')} ${esc(mLast.year || '')}</td>
+                    <td><b>🎓 ${esc(si.name)}</b> · ${esc(cuota)}${extras.length ? ' · ' + esc(extras.join(' + ')) : ''}
+                        ${notes.map(n => `<div class="su-muted" style="font-size:0.75rem;">${esc(n)}</div>`).join('')}
+                        <div><button type="button" class="su-linkbtn" style="font-size:0.75rem;" title="Por dentro se guarda un registro por mes; aquí puedes verlos y editarlos"
+                            onclick="document.querySelectorAll('tr[data-sug=&quot;${gid}&quot;]').forEach(function(r){r.hidden=!r.hidden;})">ver detalle por mes (${g.items.length})</button></div></td>
+                    <td style="text-align:right;white-space:nowrap;"><b>${money(gTotal)}</b></td>
+                    <td>${howTxt}</td>
+                    <td style="white-space:nowrap;">${invTxt}${rcOne}</td>
+                    <td>${userLabel(f.registeredBy)}</td>
+                    <td style="white-space:nowrap;">${delAll}</td>
+                </tr>`;
+            }
+            const head = semRow || (multi ? `<tr class="su-grouphead"><td colspan="8">${esc(kind || 'Grupo')} · ${g.items.length} registros · ${money(gTotal)}</td></tr>` : '');
             return head + g.items.map(p => {
                 const cancelled = p.status === 'cancelled';
                 const base = p.baseAmount !== undefined && Number(p.baseAmount) !== Number(p.amount)
@@ -2662,7 +2703,7 @@
                 const acts = owner ? `
                     <button type="button" class="su-icon" data-su="editPay" data-pid="${esc(p.id)}" title="Editar pago (solo admin@)">✏️</button>
                     <button type="button" class="su-icon" data-su="delPay" data-pid="${esc(p.id)}" title="Anular pago y factura (solo admin@)">🗑️</button>` : '';
-                return `<tr class="${multi ? 'su-grouprow' : ''}"${cancelled ? ' style="text-decoration:line-through;color:#9ca3af;"' : ''}>
+                return `<tr class="${multi ? 'su-grouprow' : ''}"${semRow ? ` data-sug="${gid}" hidden` : ''}${cancelled ? ' style="text-decoration:line-through;color:#9ca3af;"' : ''}>
                     <td>${fmtDateTime(p.date)}</td>
                     <td>${esc(p.month || '')} ${esc(p.year || '')}</td>
                     <td>${esc(paymentConcept(p))}${p.notes ? `<div class="su-muted" style="font-size:0.75rem;">${esc(p.notes)}</div>` : ''}</td>
