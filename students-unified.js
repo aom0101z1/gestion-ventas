@@ -660,6 +660,10 @@
 
     /** What the student owes now: the CobrosEngine row if there is one, else the monthly total. */
     function owedFor(s) {
+        // 🎓 16 Dic 2026 (fundador: «está leyendo el monto del semestre pasado»): quien paga por semestre y va
+        // a abrir uno nuevo no «debe» el valor de la ficha (ese es el semestre anterior): el valor es acordado.
+        const semNew = nextSemesterFor(s);
+        if (semNew) return { owe: 0, monthly: 0, source: `paga por semestre · sigue ${semNew.name}`, semNew };
         const monthly = Number(window.getStudentMonthlyTotal?.(s)) || 0;
         const e = SU.cobros?.byId?.get(s.id);
         if (e && e.type === 'row') {
@@ -773,8 +777,9 @@
         const add = (level, text) => out.push({ level, text });
         if (!d.isReceipt) add('stop', 'El lector dice que esto no es un comprobante de pago exitoso. Sube el comprobante correcto.');
 
-        const { owe, monthly, source } = owedFor(s);
+        const { owe, monthly, source, semNew } = owedFor(s);
         if (!(d.amount > 0)) add('stop', 'Falta el monto.');
+        else if (semNew) add('ok', `Monto ${money(d.amount)}: se registra en ${semNew.name} (valor acordado con la familia; lo confirmas en el formulario).`);
         else if (owe > 0) {
             if (d.amount === owe) add('ok', `Monto ${money(d.amount)} = lo que debe (${source}).`);
             else if (d.amount < owe) add('warn', `Monto ${money(d.amount)} menor a lo que debe (${money(owe)}, ${source}): quedará como abono parcial.`);
@@ -889,7 +894,7 @@
                     <div class="su-row-between" style="align-items:flex-start;margin-bottom:0;">
                         <div>
                             <h3 style="margin:0;font-size:1.1rem;">📎 Comprobante de pago</h3>
-                            <div class="su-muted" style="font-size:0.82rem;">${esc(s.nombre || '')} · debe ${money(owe)} (${esc(source)})</div>
+                            <div class="su-muted" style="font-size:0.82rem;">${esc(s.nombre || '')} · ${owe > 0 ? `debe ${money(owe)} (${esc(source)})` : esc(source)}</div>
                         </div>
                         <button type="button" class="su-linkbtn" data-rc="close" title="Cerrar (Esc)" style="font-size:1.2rem;color:#6b7280;">✕</button>
                     </div>
