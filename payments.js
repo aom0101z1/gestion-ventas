@@ -1870,14 +1870,7 @@ const InvoiceGenerator = {
                             style="background: #3b82f6; color: white; padding: 12px 24px; margin: 0 10px; border: none; cursor: pointer; border-radius: 4px; font-size: 14px;">
                         🖨️ Imprimir Tamaño Carta
                     </button>
-                    <button type="button" onclick="event.preventDefault(); event.stopPropagation(); printHalfPageInvoice(event); return false;" 
-                            style="background: #E53E3E; color: white; padding: 12px 24px; margin: 0 10px; border: none; cursor: pointer; border-radius: 4px; font-size: 14px;">
-                        📄 Imprimir 2 Copias (Media Carta)
-                    </button>
-                    <button type="button" onclick="event.preventDefault(); event.stopPropagation(); InvoiceGenerator.saveAsPDF('${invoiceData.number}'); return false;"
-                            style="background: #10b981; color: white; padding: 12px 24px; margin: 0 10px; border: none; cursor: pointer; border-radius: 4px; font-size: 14px;">
-                        💾 Guardar como PDF
-                    </button>
+                    <!-- 16 Dic 2026 (fundador): se quitaron «Imprimir 2 Copias (Media Carta)» y «Guardar como PDF» (no funcionaban) -->
                     ${downloadButton}
                 </div>
                 ${window.FirebaseData?.currentUser?.email === 'admin@ciudadbilingue.com' && invoiceData.status !== 'ANULADA' ? `
