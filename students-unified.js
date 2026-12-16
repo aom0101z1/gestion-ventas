@@ -2328,12 +2328,10 @@
 
                 <div class="su-actions">
                     ${canWrite() ? `<button type="button" class="su-btn" style="background:#10b981;" data-su="pay" ${pricingReady ? '' : 'disabled title="Cargando precios… (si no carga, usa ↻ Recargar)"'}>💵 Registrar pago</button>` : ''}
-                    ${canWrite() ? '<button type="button" class="su-btn" style="background:#0e7490;" data-su="receipt" title="Sube el comprobante (Nequi / Bancolombia…): se lee solo, se valida y llena el formulario de pago para que lo confirmes">📎 Comprobante</button>' : ''}
                     ${canWrite() ? '<button type="button" class="su-btn" style="background:#3b82f6;" data-su="edit">✏️ Editar datos</button>' : ''}
                     ${canToggle() ? `<button type="button" class="su-btn" style="background:${inactive ? '#16a34a' : '#ef4444'};" data-su="toggle">🔄 ${inactive ? 'Activar' : 'Inactivar'}</button>` : ''}
                     ${canWrite() ? `<button type="button" class="su-btn" style="background:${notes.length ? '#f59e0b' : '#8b5cf6'};" data-su="notes">📝 Notas${notes.length ? ' (' + notes.length + ')' : ''}</button>` : ''}
-                    <button type="button" class="su-btn" style="background:#0f766e;" data-su="paz" title="Solo si el estado del mes es Pagado">🧾 Paz y salvo</button>
-                    ${docCount !== null ? `<button type="button" class="su-btn" style="background:#0369a1;" data-su="docs" title="Certificados y demás documentos guardados de este estudiante">📁 Documentación${docCount ? ' (' + docCount + ')' : ''}</button>` : ''}
+                    <button type="button" class="su-btn" style="background:#0369a1;" data-su="docs" title="Paz y salvo, certificados y demás documentos de este estudiante">📁 Documentación${docCount ? ' (' + docCount + ')' : ''}</button>
                     <button type="button" class="su-btn" style="background:#22c55e;" data-su="wa" title="Abre WhatsApp con el recordatorio de pago">💬 WhatsApp</button>
                     ${canExceptions() ? '<button type="button" class="su-btn" style="background:#7c3aed;" data-su="exc">🏷️ Excepciones</button>' : ''}
                     <button type="button" class="su-btn" style="background:#6b7280;" data-su="refresh" title="Vuelve a leer estudiantes y pagos desde la base de datos">↻ Recargar</button>
@@ -2401,7 +2399,14 @@
                 </div>` : ''}
             </div>
 
-            ${docHtml ? `<div class="su-card" id="suDocCard">${docHtml}</div>` : ''}
+            <div class="su-card" id="suDocCard">
+                ${docHtml ? '' : '<h4 class="su-h4" style="margin-top:0;">📁 Documentación</h4>'}
+                <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;margin-bottom:${docHtml ? '0.75rem' : '0'};">
+                    <button type="button" class="su-btn" style="background:#0f766e;" data-su="paz" title="Solo si el estado del mes es Pagado">🧾 Paz y salvo</button>
+                    <span class="su-muted" style="font-size:0.8rem;">Se genera solo si el estado del mes es Pagado.</span>
+                </div>
+                ${docHtml || (docCount === 0 ? '<div class="su-muted" style="font-size:0.85rem;margin-top:0.5rem;">Sin documentos guardados. Los certificados que hace el asistente quedan aquí solos.</div>' : '')}
+            </div>
             ${(() => { const semHtml = renderSemesters(s); return semHtml ? `<div class="su-card" id="suSemCard">${semHtml}</div>` : ''; })()}
             <div class="su-card" id="suGridCard">${renderGrid(s)}</div>
             ${canExceptions() ? `<div class="su-card" id="suExcCard">${renderExceptions(s)}</div>` : ''}
@@ -2958,8 +2963,7 @@
                 case 'paz': await window.generatePazYSalvo?.(id); break;
                 case 'docs': { // 📁 go to the student's documents, or say there are none yet
                     const card = $('suDocCard');
-                    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    else notify('📁 Este estudiante no tiene documentos guardados. Los certificados que hace el asistente quedan aquí solos.', 'info');
+                    if (card) { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); card.style.outline = '3px solid #0369a1'; setTimeout(() => { card.style.outline = ''; }, 1600); }
                     break;
                 }
                 case 'wa': await window.sendPaymentReminder?.(id); break;

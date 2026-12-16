@@ -86,6 +86,8 @@ function addSchoolButtons() {
     let visibleCount = 0;
 
     modules.forEach(module => {
+        // 16 Dic 2026 (fundador): «Documentación» ya no va en Módulos; se abre desde la ficha de cada estudiante
+        if (module.func === 'Documentacion') return;
         const userRole = window.userRole || '';
         const userEmail = window.FirebaseData?.currentUser?.email || '';
 
