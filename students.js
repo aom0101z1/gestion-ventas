@@ -1396,8 +1396,6 @@ function renderStudentTable(students) {
                 <tr>
                     <th style="padding: 0.75rem; text-align: center; width: 50px;">#</th>
                     <th style="padding: 0.75rem; text-align: left;">Nombre</th>
-                    <th style="padding: 0.75rem; text-align: center; width: 56px;" title="Día de Pago registrado en la ficha del estudiante">DP1</th>
-                    <th style="padding: 0.75rem; text-align: center; width: 72px;" title="Día de pago ajustado (manual) — se guarda al salir de la casilla. Escribe 0 (se pone morado) si el estudiante pagó el SEMESTRE completo: no se le cobra ni recibe avisos. Vacío = no está en cobro mensual.">DP2 · 0=sem</th>
                     <th style="padding: 0.75rem; text-align: center; width: 60px;" title="Clic cicla: — automático · 🟢 OK no enviarle aviso este mes · S paga por SEMESTRE (se vence al terminar el semestre) · T estudiante de TEST · 📅 ACUERDO DE PAGO (pide fecha: no se le bloquea y el aviso le dice esa fecha, se vence solo) · 🔴 No avisar igual. Verde claro = automático, Pagos ya registra el pago del mes. OJO: marcar OK no registra el dinero; el pago se registra en Pagos.">OK · S · T</th>
                     <th style="padding: 0.75rem; text-align: left;">Teléfono</th>
                     <th style="padding: 0.75rem; text-align: left;">Grupo</th>
@@ -1440,15 +1438,6 @@ function renderStudentTable(students) {
                                     </div>
                                     <span>${s.nombre || '-'}${s.paymentNotes ? ' 📋' : ''}</span>
                                 </div>
-                            </td>
-                            <td style="padding: 0.75rem; text-align: center; font-weight: 700; color: #374151;">${s.diaPago || '-'}</td>
-                            <td style="padding: 0.5rem; text-align: center;">
-                                <input type="number" min="0" max="31" value="${s.diaPago2 ?? ''}" placeholder="—"
-                                       onchange="saveDiaPago2('${s.id}', this)"
-                                       title="${Number(s.diaPago2) === 0 ? '🎓 SEMESTRE PAGADO — no se le cobra ni se le envían avisos. Escribe un día 1-31 para volver a cobro mensual.' : 'Día de pago ajustado — se guarda al salir de la casilla. Escribe 0 si pagó el semestre completo (no se le cobra).'}"
-                                       style="width: 56px; padding: 0.35rem; text-align: center; border-radius: 4px; font-weight: 800; ${Number(s.diaPago2) === 0
-                                           ? 'border: 2px solid #6d28d9; color: #ffffff; background: #7c3aed;'
-                                           : 'border: 1px solid #d1d5db; color: #7c3aed; background: #faf5ff;'}">
                             </td>
                             <td id="pagoOK-${s.id}" style="padding: 0.5rem; text-align: center;"></td>
                             <td style="padding: 0.75rem;">
@@ -3428,7 +3417,7 @@ window.paintPagoOK = function() {
                 label = 'S'; bg = strong ? '#7c3aed' : '#ede9fe'; color = strong ? '#fff' : '#5b21b6'; border = strong ? '#6d28d9' : '#ddd6fe';
                 title = strong
                     ? `SEMESTRE marcado a mano (${semestreKey()}): no entra al cobro mensual. Se vence solo al terminar el semestre. Clic para cambiar.`
-                    : 'Automático: paga por SEMESTRE (por sus pagos de semestre, tipo de pago Semestral o DP2 = 0). Clic para marcar a mano.';
+                    : 'Automático: paga por SEMESTRE (por sus pagos de semestre, o tipo de pago Semestral). Clic para marcar a mano.';
             } else {
                 label = 'T'; bg = strong ? '#ea580c' : '#ffedd5'; color = strong ? '#fff' : '#9a3412'; border = strong ? '#c2410c' : '#fed7aa';
                 title = strong

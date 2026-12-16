@@ -1539,7 +1539,7 @@
             const fin = nc && rxFinished(s.id);
             const groups = groupsOf(s);
             let chip = `<span class="su-chip" style="background:${esc(st.color)}1a;color:${esc(st.color)};border-color:${esc(st.color)}55;"
-                              title="Estado del mes actual según Pagos (usa DP1)">${esc(st.icon || '')} ${esc(st.status)}</span>`;
+                              title="Estado del mes actual según Pagos (usa el día de pago)">${esc(st.icon || '')} ${esc(st.status)}</span>`;
             let sentMark = '';
             if (SU.bucket) {
                 const r = rowOf(s.id);
@@ -2366,15 +2366,10 @@
                             ? field('Valor hora', money(s.valorHora))
                             : field('Mensualidad', `${money(s.valor)}${s.valor2 ? ` + ${money(s.valor2)} = <b>${money(total)}</b>` : ''}`,
                                     'Total mensual = valor + valor2 (getStudentMonthlyTotal)')}
-                        ${field('DP1 (ficha)', `<b>${esc(s.diaPago || '—')}</b>`, 'Día de pago registrado en la ficha. Solo Dirección lo cambia (Editar datos).')}
-                        ${field('DP2 · 0=sem', !sales
-                            ? `<input type="number" min="0" max="31" class="su-dp2${dp2Zero ? ' su-dp2-zero' : ''}" value="${esc(dp2 ?? '')}" placeholder="—"
-                                      onchange="saveDiaPago2('${esc(s.id)}', this)"
-                                      title="Día de pago ajustado — se guarda al salir de la casilla (igual que en Estudiantes). 0 = semestre pagado.">`
-                            : `<b>${esc(dp2 ?? '—')}</b>`)}
+                        ${field('Día de pago', `<b>${esc(s.diaPago || '—')}</b>`, 'Día de pago registrado en la ficha. Solo Dirección lo cambia (Editar datos).')}
                         ${field('Estado del mes', `<span class="su-chip" style="background:${esc(st.color)}1a;color:${esc(st.color)};border-color:${esc(st.color)}55;">${esc(st.icon || '')} ${esc(st.status)}</span>
-                            <span class="su-muted" style="font-size:0.75rem;">mes actual · DP1</span>`,
-                            'PaymentManager.getPaymentStatus: solo el mes actual, con DP1; no mira acuerdo, OK ni excepciones.')}
+                            <span class="su-muted" style="font-size:0.75rem;">mes actual</span>`,
+                            'PaymentManager.getPaymentStatus: solo el mes actual, con el día de pago; no mira acuerdo, OK ni excepciones.')}
                         ${field('Aviso del mes', !sales
                             ? `<span id="pagoOK-${esc(s.id)}"></span> <span class="su-muted" style="font-size:0.75rem;">OK · S · T · 📅 acuerdo (clic cicla, igual que en Estudiantes)</span>`
                             : esc(({ acuerdo: '📅 Acuerdo de pago', ok: 'OK (exonerado este mes)', no: 'No (recibe aviso)', S: 'Semestre', T: 'Test',
@@ -2559,7 +2554,7 @@
                 Solo lectura. «Semestre» = mes dentro de un semestre que el estudiante paga (completo o en contados; el detalle está arriba).
                 Pagado/Parcial comparan la parte de mensualidad (baseAmount) con el total mensual;
                 «Exonerado» = excepción autorizada; «No exigido» = mes en que estuvo inactivo;
-                «Vencido/Pendiente» usan DP1. El recuadro con borde es el mes actual.
+                «Vencido/Pendiente» usan el día de pago. El recuadro con borde es el mes actual.
             </div>`;
     }
 
