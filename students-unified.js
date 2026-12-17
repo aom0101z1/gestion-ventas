@@ -589,12 +589,24 @@
     }
 
     /** 📎 from anywhere (the payment form's «Subir comprobante» button): open the reader for this student. */
-    async function openReceiptFor(id) {
+    async function openReceiptFor(id, opts = {}) {
         try {
             injectStyles();
             await ensureLoaded();
             if (SU.receipts === null || !SU.receiptByPayment) await loadReceipts();
             openReceiptModal(id);
+            // keepForm: the payment form stays open underneath with what the person already chose
+            RC.keepForm = !!(opts.keepForm && $('paymentModal') && window.currentStudentId === id);
+            if (RC.keepForm) {
+                const m = $('suRcModal');
+                if (m) m.style.zIndex = String(Math.max(Number(LIFT_Z), Number($('paymentModal').style.zIndex) || 0) + 5);
+                const go = $('suRcGo');
+                if (go) go.textContent = '✅ Usar este comprobante';
+                const sub = m && m.querySelector('.su-rc-side .su-muted');
+                if (sub) sub.textContent = `${(window.StudentManager.students.get(id) || {}).nombre || ''} · el pago queda como lo elegiste en el formulario`;
+                const hint = m && m.querySelector('.su-card-hint');
+                if (hint) hint.innerHTML = '🔒 <b>Revisa y confirma.</b> Este botón solo adjunta el comprobante al pago que estás llenando: no cambia los meses ni el valor. El pago queda registrado cuando presionas <b>Registrar Pago</b>.';
+            }
         } catch (e) {
             console.error('Comprobante — abrir:', e);
             notify('❌ No se pudo abrir el lector de comprobantes: ' + (e.message || e), 'error');
@@ -779,6 +791,7 @@
 
         const { owe, monthly, source, semNew } = owedFor(s);
         if (!(d.amount > 0)) add('stop', 'Falta el monto.');
+        else if (RC.keepForm) add('ok', `Monto ${money(d.amount)}: al registrar se compara con lo que elegiste en el formulario.`);
         else if (semNew) add('ok', `Monto ${money(d.amount)}: se registra en ${semNew.name} (valor acordado con la familia; lo confirmas en el formulario).`);
         else if (owe > 0) {
             if (d.amount === owe) add('ok', `Monto ${money(d.amount)} = lo que debe (${source}).`);
@@ -875,7 +888,7 @@
         const s = window.StudentManager.students.get(id);
         if (!s) return;
         closeReceiptModal();
-        Object.assign(RC, { studentId: id, blob: null, mime: '', ext: '', name: '', previewUrl: '', data: null, model: '', busy: false, imageRef: null });
+        Object.assign(RC, { studentId: id, blob: null, mime: '', ext: '', name: '', previewUrl: '', data: null, model: '', busy: false, imageRef: null, keepForm: false });
         const { owe, source } = owedFor(s);
         const el = document.createElement('div');
         el.id = 'suRcModal';
@@ -989,7 +1002,7 @@
                 res = await fetch(RECEIPT_FN_URL, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'x-admin-key': key },
-                    body: JSON.stringify({ imageBase64, mimeType: RC.mime, studentName: s.nombre || '', expectedAmount: owedFor(s).owe || undefined })
+                    body: JSON.stringify({ imageBase64, mimeType: RC.mime, studentName: s.nombre || '', expectedAmount: RC.keepForm ? undefined : (owedFor(s).owe || undefined) })
                 });
             } catch (netErr) {
                 throw new Error('no hay conexión con la función readReceipt (¿ya está desplegada?)');
@@ -1057,7 +1070,7 @@
         const checks = receiptChecks(s, d);
         $('suRcChecks').innerHTML = `<ul class="su-rc-checks">${checks.map(c =>
             `<li class="su-rc-${c.level}">${RC_ICON[c.level]} ${esc(c.text)}</li>`).join('')}</ul>`;
-        const sug = d.amount > 0 ? suggestMonths(s, d.amount) : null;
+        const sug = d.amount > 0 && !RC.keepForm ? suggestMonths(s, d.amount) : null;
         $('suRcMonths').innerHTML = sug ? `<div class="su-rc-months">🗓️ <b>${sug.semester || sug.semesterNew ? 'Qué cubre:' : 'Meses que cubre:'}</b> ${sug.semester ? `🎓 contado del ${esc(sug.semester.name)}` : sug.semesterNew ? `🎓 ${esc(sug.semesterNew.name)}` : sug.months.length
             ? sug.months.map(m => `${m.mes} ${m.y}${m.completes ? ' (completa abono)' : ''}`).join(', ') + (sug.partial ? ' — <b>abono parcial</b>' : '')
             : '—'}${sug.notes.map(n => `<div class="su-muted" style="font-size:0.78rem;margin-top:0.2rem;">${esc(n)}</div>`).join('')}</div>` : '';
@@ -1205,9 +1218,33 @@
         const usage = receiptUsage(refKey(d.reference));
         const usable = Math.max(0, (Number(d.amount) || 0) - usage.used);
         RC.busy = false;
+        const receipt = { studentId: s.id, amount: d.amount, usable, reference: d.reference || '', provider: d.provider || '', at: Date.now() };
+        const pForm = $('paymentForm');
+        if (RC.keepForm && $('paymentModal') && pForm && window.currentStudentId === s.id) {
+            // 📎 attach only: the form keeps its months, type and amount
+            closeReceiptModal();
+            window._payReceipt = receipt;
+            const bank = $('payBank');
+            if (bank && [...bank.options].length) bank.value = d.provider === 'Nequi' ? 'Nequi' : d.provider === 'Bancolombia' ? 'Bancolombia' : 'Otro';
+            const pn = $('payNotes');
+            const line = `Comprobante ${d.provider} ref ${d.reference || '—'} · ${d.dateIso || 'sin fecha'}`;
+            if (pn && !pn.value.includes(line)) pn.value = pn.value.trim() ? `${pn.value.trim()} · ${line}` : line;
+            try { window.paintPaymentReceiptBox?.(s.id); } catch (e) { console.warn('Comprobante (aviso):', e); }
+            pForm._rcCtx = ctx;
+            if (!pForm._rcWrapped) {
+                pForm._rcWrapped = true;
+                const prev = pForm.onsubmit;
+                pForm.onsubmit = async function (e) {
+                    if (typeof prev === 'function') await prev.call(this, e);
+                    if (!$('paymentModal') && pForm._rcCtx) { const c = pForm._rcCtx; pForm._rcCtx = null; await saveReceiptRecord(c); }
+                };
+            }
+            notify('📎 Comprobante adjunto. Revisa el pago y presiona «Registrar Pago».', 'success');
+            return;
+        }
         closeReceiptModal();
         await openPayment(s.id, {
-            receipt: { studentId: s.id, amount: d.amount, usable, reference: d.reference || '', provider: d.provider || '', at: Date.now() },
+            receipt,
             prefill: () => prefillPaymentModal(s, d, sug),
             afterSave: () => saveReceiptRecord(ctx)
         });

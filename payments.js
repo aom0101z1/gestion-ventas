@@ -4846,8 +4846,10 @@ window.openReceiptFromPayment = function(studentId) {
         window.showNotification('❌ El lector de comprobantes no cargó. Recarga la página (Ctrl+F5) e intenta de nuevo.', 'error');
         return;
     }
-    window.closePaymentModal();
-    open(studentId);
+    // 16 Dic 2026 (fundador: «después de subir el comprobante me pide volver a hacer todo»): el formulario
+    // NO se cierra. El lector se abre encima y, al aceptar, solo adjunta el comprobante: los meses, el
+    // tipo de pago y el valor que ya se eligieron quedan como están.
+    open(studentId, { keepForm: true });
 };
 
 window.toggleBankOptions = function() {
