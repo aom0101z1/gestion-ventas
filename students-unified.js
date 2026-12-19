@@ -152,6 +152,8 @@
         if (reload || SU.receipts === null) await loadReceipts();
         if (reload || !RX.tried) await loadReact();
         if (window.Documentacion) await window.Documentacion.load(reload); // 📁 never throws; cached one minute
+        // 🧪 trials whose week is over: the class account goes off (once per page load; quick-trial.js)
+        try { if (window.QuickTrial) await window.QuickTrial.sweep(); } catch (e) { console.warn('Pruebas vencidas (aviso):', e); }
         if (!$('studentsUnifiedContainer')) return;
         SU.statusCache.clear();
         computeCobros();
@@ -2374,6 +2376,7 @@
                     <button type="button" class="su-btn" style="background:#6b7280;" data-su="refresh" title="Vuelve a leer estudiantes y pagos desde la base de datos">↻ Recargar</button>
                 </div>
                 ${sales ? '<div class="su-note">Vista de solo lectura para el rol de ventas.</div>' : ''}
+                ${window.QuickTrial ? window.QuickTrial.bannerHTML(s, canWrite()) : ''}
                 ${renderReact(s)}
                 ${renderCobranza(s)}
 
@@ -2831,6 +2834,17 @@
             } else {
                 const sid = (saved && saved.student && saved.student.id) || id;
                 if (sid) lsSet(LS_LAST, sid);
+                // 🧪 a trial whose week had run out and now enrols: the ficha comes back to Activo
+                try {
+                    const en = sid && window.StudentManager.students.get(sid);
+                    const lastOff = en && [...(en.statusHistory || [])].reverse().find(h => h && h.newStatus === 'inactive');
+                    if (en && en.quickTrial === true && en.modalidad !== 'Prueba' && en.status === 'inactive' && lastOff && lastOff.reason === 'Prueba vencida') {
+                        if (canToggle()) {
+                            await window.StudentManager.toggleStudentStatus(sid, { reason: 'Reactivado', notes: 'Se matriculó después de la prueba' });
+                            try { window.syncStatusToTutorBox?.(sid); } catch (e2) { console.warn(e2); }
+                        } else notify('⚠️ La ficha sigue Inactiva (la prueba había vencido): pide a Dirección que la reactive.', 'warning');
+                    }
+                } catch (e2) { console.warn('Reactivar tras la prueba (aviso):', e2); }
                 await refresh(sid);
                 // new enrolment → next step: Registrar el pago, in this same screen
                 if (saved && saved.enrolled && typeof window.showEnrollNextStep === 'function') {
@@ -2950,6 +2964,11 @@
                 case 'rcView': await viewReceipt(el.dataset.pid); break;
                 case 'edit': if (id) await openEdit(id); break;
                 case 'new': await openEdit(null); break;
+                case 'newTrial':
+                    if (!canWrite() || !window.QuickTrial) { notify('❌ El formulario de prueba no cargó. Recarga la página (Ctrl+F5).', 'error'); break; }
+                    await window.QuickTrial.open({ zIndex: LIFT_Z, afterCreate: async (st) => { lsSet(LS_LAST, st.id); await refresh(st.id); } });
+                    break;
+                case 'enrollTrial': if (id) await openEdit(id); break;
                 case 'export': openExportModal(); break;
                 // ── 📞 Inactivos · contactar ──
                 case 'rxDec': {
@@ -3259,7 +3278,8 @@
                 </div>
                 <div class="su-grid">
                     <aside class="su-left">
-                        ${canWrite() ? `<button type="button" class="su-btn" data-su="new" style="background:#4f46e5;width:100%;margin-bottom:0.6rem;padding:0.6rem;font-size:0.95rem;">➕ Nuevo estudiante (matricular)</button>` : ''}
+                        ${canWrite() ? `<button type="button" class="su-btn" data-su="new" style="background:#4f46e5;width:100%;margin-bottom:0.6rem;padding:0.6rem;font-size:0.95rem;">➕ Nuevo estudiante (matricular)</button>
+                        <button type="button" class="su-btn" data-su="newTrial" style="background:#0ea5e9;width:100%;margin-bottom:0.6rem;padding:0.6rem;font-size:0.95rem;" title="Solo nombre (edad y documento opcionales). La cuenta se inhabilita sola en 7 días si no se matricula.">🧪 Nuevo estudiante (prueba)</button>` : ''}
                         <input id="suSearch" class="su-input" type="search" autocomplete="off"
                                placeholder="🔍 Nombre, código, teléfono, grupo, documento…">
                         <div style="display:flex;gap:0.5rem;align-items:center;margin-top:0.5rem;">

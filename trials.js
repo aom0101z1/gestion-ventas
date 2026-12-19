@@ -458,7 +458,7 @@ function trialsNextDates(dow, count) {
     }
     return out;
 }
-const TRIAL_DATE_INPUT = { trlRegGroup: 'trlRegDate', trlGroup: 'trlGroupDate' };
+const TRIAL_DATE_INPUT = { trlRegGroup: 'trlRegDate', trlGroup: 'trlGroupDate', qtGroup: 'qtDate' };
 
 /** Próximas 3 fechas de la clase del grupo elegido como chips; setDate=true pone la primera en el input. */
 function trialsSuggestDates(inputId, gid, setDate) {

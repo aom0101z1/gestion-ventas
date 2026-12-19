@@ -3780,7 +3780,8 @@ window.syncStudentToTutorBox = function(studentId, student) {
         edad: student.edad || null,
         acudiente: student.acudiente || null,
         email: String(student.correo || '').trim().toLowerCase(),
-        status: student.status || 'active',
+        // 🧪 a quick trial whose week is over reads as inactive in TutorBox (quick-trial.js)
+        status: window.QuickTrial ? window.QuickTrial.effectiveStatus(student) : (student.status || 'active'),
         colegio: student.colegio || null
     }).catch(e => console.warn('syncStudentProfile:', e.message));
 };
@@ -3802,7 +3803,7 @@ window.syncGroupMembersToTutorBox = function(groupId) {
     // never added by the field alone.
     const ids = new Set((group.studentIds || []).map(String));
     for (const [sid, s] of window.StudentManager?.students || []) {
-        const active = !s.status || s.status === 'active';
+        const active = (!s.status || s.status === 'active') && !(window.QuickTrial && window.QuickTrial.isExpired(s));
         if (active && (String(s.grupo) === gid || String(s.grupo2) === gid)) ids.add(String(sid));
     }
     const members = [...ids].map(sid => {
@@ -3814,7 +3815,7 @@ window.syncGroupMembersToTutorBox = function(groupId) {
             name: s.nombre || `ID: ${sid}`,
             email: String(s.correo || '').trim().toLowerCase() || null,
             phone: phone || null,
-            crmStatus: s.status || 'active',
+            crmStatus: window.QuickTrial ? window.QuickTrial.effectiveStatus(s) : (s.status || 'active'),
             tutorboxUid: s.tutorboxUid || null
         };
     }).filter(Boolean);

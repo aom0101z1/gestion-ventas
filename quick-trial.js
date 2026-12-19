@@ -1,0 +1,237 @@
+// quick-trial.js — 🧪 Nuevo estudiante (prueba) — 19 Dic 2026
+//
+// Fundador: «créame una forma de agregar estudiantes a clase de prueba solo con el nombre,
+// edad (no obligatorio) y número de documento (no obligatorio), sin exigir nada más… la cuenta
+// debe quedar inhabilitada en 1 semana o puede ser pasada a estudiante registrado».
+//
+// Qué hace:
+//   - Un formulario de UNA pantalla: nombre (único obligatorio), edad, documento, y a dónde va:
+//     un grupo (el mismo tablero de Clases de prueba) o «examen de nivelación» sin grupo todavía.
+//   - Crea la ficha con modalidad «Prueba», sin valor, con su código personal de clase
+//     (la misma ruta de trials.js: StudentManager.saveStudent + generateStudentLoginCode).
+//   - La ficha lleva `quickTrial: true` y `trialExpiresAt` (7 días). Pasada la fecha, mientras
+//     siga en «Prueba», la cuenta se inhabilita: a TutorBox se le manda crmStatus «inactive»
+//     (el código deja de entrar) y, si quien abre el CRM tiene permiso, la ficha pasa a Inactivo.
+//   - Matricular = «Editar datos» de siempre: al cambiar la modalidad de Prueba a la real deja
+//     de vencer; ahí el formulario pide el resto de los datos.
+console.log('🧪 Loading quick-trial module...');
+
+(function () {
+    const DAYS = 7;
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const notify = (m, t = 'info') => { if (typeof window.showNotification === 'function') window.showNotification(m, t); };
+    const todayIso = () => (typeof window.getTodayInColombia === 'function' && window.getTodayInColombia()) || new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10);
+    const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+    const fmt = (iso) => { const [y, m, d] = String(iso || '').slice(0, 10).split('-'); return d ? `${d}/${m}/${y}` : '—'; };
+    const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+    /** Still a quick trial (not enrolled yet)? */
+    function isQuick(s) { return !!s && s.quickTrial === true && s.modalidad === 'Prueba' && !!s.trialExpiresAt; }
+    /** Quick trial whose week is over. */
+    function isExpired(s) { return isQuick(s) && String(s.trialExpiresAt).slice(0, 10) < todayIso(); }
+    function daysLeft(s) {
+        if (!isQuick(s)) return null;
+        return Math.round((new Date(String(s.trialExpiresAt).slice(0, 10) + 'T12:00:00') - new Date(todayIso() + 'T12:00:00')) / 86400000);
+    }
+    /** What TutorBox must see: an expired trial is inactive even if nobody has touched the ficha. */
+    function effectiveStatus(s) { return isExpired(s) ? 'inactive' : ((s && s.status) || 'active'); }
+
+    // ── expiry sweep: once per page load, when students are in memory ──────────────────────────
+    let swept = false;
+    async function sweep() {
+        if (swept) return;
+        const SM = window.StudentManager;
+        if (!SM || !SM.students || SM.students.size === 0) return;
+        swept = true;
+        const canToggle = typeof window.canToggleStudentStatus === 'function' && window.canToggleStudentStatus();
+        let n = 0;
+        for (const s of Array.from(SM.students.values())) {
+            if (!isExpired(s) || s.status === 'inactive') continue;
+            try {
+                if (canToggle) {
+                    await SM.toggleStudentStatus(s.id, { date: todayIso(), reason: 'Prueba vencida', notes: `Pasó la semana de prueba (vencía ${fmt(s.trialExpiresAt)}) sin matricularse` });
+                }
+                // with or without permission on the ficha, the class account stops working
+                if (typeof window.syncStatusToTutorBox === 'function') window.syncStatusToTutorBox(s.id);
+                n++;
+            } catch (e) { console.warn('Prueba vencida (aviso):', s.id, e && e.message); }
+        }
+        if (n) console.log(`🧪 Pruebas vencidas inhabilitadas: ${n}`);
+        return n;
+    }
+
+    // ── banner in the ficha (students-unified.js renderFicha) ─────────────────────────────────
+    function bannerHTML(s, canWrite) {
+        if (!s || s.quickTrial !== true || s.modalidad !== 'Prueba') return '';
+        const left = daysLeft(s);
+        const over = left !== null && left < 0;
+        const when = over ? `La cuenta se inhabilitó: la semana de prueba venció el <b>${fmt(s.trialExpiresAt)}</b>.`
+            : left === 0 ? `La cuenta se inhabilita <b>hoy</b> (${fmt(s.trialExpiresAt)}).`
+            : `La cuenta se inhabilita el <b>${fmt(s.trialExpiresAt)}</b> (${left === 1 ? 'falta 1 día' : 'faltan ' + left + ' días'}).`;
+        const kind = s.trialKind === 'nivelacion' ? 'Examen de nivelación' : 'Clase de prueba';
+        return `<div style="margin:0.6rem 0;padding:0.7rem 0.9rem;border-radius:10px;border:1px solid ${over ? '#fecaca' : '#bae6fd'};background:${over ? '#fef2f2' : '#f0f9ff'};color:#0f172a;display:flex;gap:0.8rem;align-items:center;flex-wrap:wrap;">
+            <div style="flex:1;min-width:240px;">🧪 <b>Estudiante de prueba</b> · ${esc(kind)}${s.loginCode ? ` · código <b>${esc(s.loginCode)}</b>` : ''}<br>
+                <span style="font-size:0.88rem;">${when} Si se inscribe, completa sus datos y deja de vencer.</span></div>
+            ${canWrite ? `<button type="button" class="su-btn" data-su="enrollTrial" style="background:#7c3aed;">🎓 Matricular (completar datos)</button>` : ''}
+        </div>`;
+    }
+
+    // ── the form ──────────────────────────────────────────────────────────────────────────────
+    function close() { const m = $('qtModal'); if (m) m.remove(); }
+
+    async function open(opts = {}) {
+        close();
+        if (window.GroupsManager2 && (!window.GroupsManager2.groups || window.GroupsManager2.groups.size === 0)) {
+            try { await window.GroupsManager2.init(true); } catch (e) { console.warn('Grupos 2.0:', e); }
+        }
+        if (typeof window.trialsPreload === 'function') { try { window.trialsPreload(); } catch (_) {} }
+        const board = typeof trialsBoardHTML === 'function'
+            ? trialsBoardHTML('qtGroup', '', { clearLabel: 'Sin grupo todavía (examen de nivelación)', allGroups: true })
+            : '<input type="hidden" id="qtGroup" value=""><div style="color:#b45309;">No cargó el tablero de grupos: se crea sin grupo y lo asignas luego en «Editar datos».</div>';
+        const lab = 'display:block;font-weight:600;font-size:0.9rem;margin:0 0 0.3rem;color:#111827;';
+        const inp = 'width:100%;padding:0.6rem 0.7rem;border:1px solid #d1d5db;border-radius:8px;font-size:1rem;box-sizing:border-box;';
+        document.body.insertAdjacentHTML('beforeend', `
+        <div id="qtModal" style="position:fixed;inset:0;z-index:${esc(opts.zIndex || '10001')};background:rgba(15,23,42,0.6);display:flex;align-items:center;justify-content:center;padding:1rem;color:#111827;">
+          <div style="background:#fff;border-radius:14px;max-width:1040px;width:100%;max-height:94vh;overflow-y:auto;padding:1.3rem 1.6rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;">
+                <h3 style="margin:0;font-size:1.25rem;">🧪 Nuevo estudiante (prueba)</h3>
+                <button type="button" id="qtClose" style="border:0;background:#f3f4f6;border-radius:8px;padding:0.45rem 0.8rem;cursor:pointer;">✕ Cerrar</button>
+            </div>
+            <p style="color:#4b5563;font-size:0.9rem;margin:0.4rem 0 1rem;">Solo el <b>nombre</b> es obligatorio. Queda con su código de clase y la cuenta se inhabilita sola en <b>${DAYS} días</b> si no se matricula. El resto de los datos se pide al matricular.</p>
+            <form id="qtForm" autocomplete="off">
+              <div style="display:grid;grid-template-columns:2fr 0.6fr 1fr 1.2fr;gap:0.8rem;">
+                <div><label style="${lab}">Nombre completo *</label><input id="qtNombre" style="${inp}" maxlength="90" placeholder="Nombre y apellidos"></div>
+                <div><label style="${lab}">Edad <span style="font-weight:400;color:#6b7280;">(opcional)</span></label><input id="qtEdad" style="${inp}" inputmode="numeric" maxlength="2"></div>
+                <div><label style="${lab}">Tipo de documento</label>
+                    <select id="qtTipoDoc" style="${inp}"><option value="C.C">C.C · Cédula</option><option value="T.I">T.I · Tarjeta de identidad</option><option value="C.E">C.E · Extranjería</option><option value="PAS">Pasaporte</option><option value="PPT">PPT</option></select></div>
+                <div><label style="${lab}">Número de documento <span style="font-weight:400;color:#6b7280;">(opcional)</span></label><input id="qtNumDoc" style="${inp}" maxlength="20"></div>
+              </div>
+              <div id="qtDup" style="display:none;margin-top:0.6rem;padding:0.6rem 0.8rem;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;font-size:0.9rem;"></div>
+              <div style="margin-top:1rem;">
+                <label style="${lab}">¿A dónde va? — toca el grupo de su clase de prueba, o déjalo «sin grupo todavía» si viene a examen de nivelación</label>
+                ${board}
+              </div>
+              <div style="margin-top:0.8rem;">
+                <label style="${lab}">Fecha de la clase o del examen</label>
+                <div class="tb-daterow"><div id="qtDate_chips" class="tb-dates"></div>
+                <input type="date" id="qtDate" value="${todayIso()}" style="${inp}max-width:220px;"></div>
+              </div>
+              <div style="display:flex;gap:0.75rem;justify-content:flex-end;margin-top:1.2rem;">
+                <button type="button" id="qtCancel" style="border:0;background:#e5e7eb;border-radius:8px;padding:0.65rem 1.1rem;cursor:pointer;">Cancelar</button>
+                <button type="submit" id="qtSave" style="border:0;background:#0ea5e9;color:#fff;font-weight:700;border-radius:8px;padding:0.65rem 1.3rem;cursor:pointer;">🧪 Crear estudiante de prueba</button>
+              </div>
+            </form>
+          </div>
+        </div>`);
+        $('qtClose').onclick = close; $('qtCancel').onclick = close;
+        let docTouched = false;
+        $('qtTipoDoc').onchange = () => { docTouched = true; };
+        $('qtEdad').oninput = () => {
+            const e = $('qtEdad'); e.value = e.value.replace(/\D/g, '');
+            if (!docTouched && e.value) $('qtTipoDoc').value = Number(e.value) < 18 ? 'T.I' : 'C.C';
+        };
+        const dupCheck = () => {
+            const box = $('qtDup'); if (!box) return null;
+            const hit = findExisting($('qtNombre').value, $('qtNumDoc').value);
+            if (!hit) { box.style.display = 'none'; box.dataset.id = ''; return null; }
+            box.dataset.id = hit.s.id;
+            box.style.display = 'block';
+            box.innerHTML = `⚠️ Ya existe <b>${esc(hit.s.nombre)}</b> (${hit.by === 'doc' ? 'mismo documento' : 'mismo nombre'}${hit.s.status === 'inactive' ? ', inactivo' : ''}${hit.s.grupo ? ', grupo ' + esc(hit.s.grupo) : ''}). `
+                + (hit.by === 'doc' ? 'No se crea otra ficha con el mismo documento: búscalo en la lista.' : 'Si es otra persona, puedes continuar.');
+            return hit;
+        };
+        $('qtNombre').onblur = dupCheck; $('qtNumDoc').onblur = dupCheck;
+        $('qtForm').onsubmit = async (e) => {
+            e.preventDefault();
+            const btn = $('qtSave');
+            if (btn.disabled) return;
+            const nombre = $('qtNombre').value.replace(/\s+/g, ' ').trim();
+            if (nombre.length < 3) { notify('Escribe el nombre del estudiante', 'error'); $('qtNombre').focus(); return; }
+            const hit = dupCheck();
+            if (hit && hit.by === 'doc') { notify(`Ya existe una ficha con ese documento: ${hit.s.nombre}`, 'error'); return; }
+            const date = $('qtDate').value || todayIso();
+            btn.disabled = true; btn.textContent = '⏳ Creando…';
+            try {
+                const res = await create({ nombre, edad: $('qtEdad').value.trim(), tipoDoc: $('qtTipoDoc').value, numDoc: $('qtNumDoc').value.replace(/\s+/g, '').trim(), groupId: ($('qtGroup') && $('qtGroup').value) || '', date });
+                close();
+                showDone(res, opts);
+                if (typeof opts.afterCreate === 'function') { try { await opts.afterCreate(res.student); } catch (err) { console.warn(err); } }
+            } catch (err) {
+                console.error('Estudiante de prueba:', err);
+                notify('❌ No se pudo crear el estudiante de prueba: ' + (err && err.message ? err.message : err), 'error');
+                btn.disabled = false; btn.textContent = '🧪 Crear estudiante de prueba';
+            }
+        };
+        setTimeout(() => { const n = $('qtNombre'); if (n) n.focus(); }, 50);
+    }
+
+    function findExisting(nombre, numDoc) {
+        const SM = window.StudentManager; if (!SM || !SM.students) return null;
+        const doc = String(numDoc || '').replace(/\D/g, '');
+        const name = norm(nombre);
+        let byName = null;
+        for (const s of SM.students.values()) {
+            if (doc.length >= 5 && String(s.numDoc || '').replace(/\D/g, '') === doc) return { s, by: 'doc' };
+            if (!byName && name.length >= 6 && norm(s.nombre) === name) byName = { s, by: 'name' };
+        }
+        return byName;
+    }
+
+    async function create({ nombre, edad, tipoDoc, numDoc, groupId, date }) {
+        const SM = window.StudentManager;
+        if (!SM) throw new Error('El módulo de estudiantes no cargó');
+        if (SM.students && SM.students.size === 0 && typeof SM.init === 'function') { try { await SM.init(); } catch (_) {} }
+        const me = (window.FirebaseData && window.FirebaseData.currentUser && window.FirebaseData.currentUser.email) || 'staff';
+        const expires = addDays(todayIso(), DAYS);
+        const student = await SM.saveStudent({
+            nombre, tipoDoc: tipoDoc || 'C.C', numDoc: numDoc || '', edad: edad || '',
+            telefono: '', correo: '', acudiente: '', tipoDocAcudiente: '', docAcudiente: '',
+            fechaInicio: date, grupo: groupId ? String(groupId) : '', grupo2: '',
+            modalidad: 'Prueba', modalidadDetalle: '', tipoPago: 'MENSUAL', cursoTipo: '',
+            valor: 0, valor2: null, valorHora: 0, diaPago: 1, photoUrl: '',
+            notes: groupId ? '' : 'Examen de nivelación',
+            quickTrial: true, trialKind: groupId ? 'clase' : 'nivelacion', trialDate: date,
+            trialExpiresAt: expires, trialCreatedBy: me
+        });
+        if (groupId) {
+            try {
+                const g = window.GroupsManager2 && window.GroupsManager2.groups && window.GroupsManager2.groups.get(parseInt(groupId));
+                if (g) {
+                    const ids = g.studentIds || [];
+                    if (!ids.includes(student.id)) await window.GroupsManager2.saveGroup({ ...g, studentIds: [...ids, student.id] });
+                }
+            } catch (e) { console.warn('Grupo de la prueba (aviso):', e && e.message); }
+        }
+        let code = null;
+        if (typeof window.generateStudentLoginCode === 'function') {
+            try { code = await window.generateStudentLoginCode(student.id, { silent: true }); } catch (e) { console.warn('Código de clase (aviso):', e && e.message); }
+        }
+        if (code && groupId && typeof window.syncGroupMembersToTutorBox === 'function') {
+            try { window.syncGroupMembersToTutorBox(groupId); } catch (_) {}
+        }
+        return { student: SM.students.get(student.id) || student, code, expires, groupId, date };
+    }
+
+    function showDone(res, opts = {}) {
+        const s = res.student;
+        const g = res.groupId && window.GroupsManager2 && window.GroupsManager2.groups && window.GroupsManager2.groups.get(parseInt(res.groupId));
+        const where = res.groupId ? `Grupo <b>${esc(res.groupId)}</b>${g && g.displayName ? ' · ' + esc(g.displayName) : ''} · ${fmt(res.date)}` : `Examen de nivelación · ${fmt(res.date)} · <b>sin grupo todavía</b>`;
+        document.body.insertAdjacentHTML('beforeend', `
+        <div id="qtModal" style="position:fixed;inset:0;z-index:${esc(opts.zIndex || '10001')};background:rgba(15,23,42,0.6);display:flex;align-items:center;justify-content:center;padding:1rem;color:#111827;">
+          <div style="background:#fff;border-radius:14px;max-width:520px;width:100%;padding:1.4rem 1.6rem;text-align:center;">
+            <div style="font-size:2rem;">🧪</div>
+            <h3 style="margin:0.2rem 0 0.6rem;">${esc(s.nombre)} quedó como estudiante de prueba</h3>
+            <div style="font-size:0.95rem;color:#374151;">${where}</div>
+            ${res.code
+                ? `<div style="margin:1rem auto;padding:0.8rem;border-radius:10px;background:#f0f9ff;border:1px solid #bae6fd;">Código para entrar a clase (tutorbox.app/class)<div style="font-size:2rem;font-weight:800;letter-spacing:0.12em;">${esc(res.code)}</div></div>`
+                : `<div style="margin:1rem auto;padding:0.8rem;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;">La ficha quedó creada, pero el código de clase no se pudo generar ahora. Ábrela y genera el código desde Estudiantes.</div>`}
+            <div style="font-size:0.9rem;color:#4b5563;">La cuenta se inhabilita el <b>${fmt(res.expires)}</b> si no se matricula.${res.groupId ? '' : ' Para que entre a una sala, asígnale el grupo en «Editar datos».'}</div>
+            <button type="button" id="qtOk" style="margin-top:1.1rem;border:0;background:#0f172a;color:#fff;font-weight:700;border-radius:8px;padding:0.65rem 1.6rem;cursor:pointer;">Listo</button>
+          </div>
+        </div>`);
+        $('qtOk').onclick = close;
+    }
+
+    window.QuickTrial = { open, close, isQuick, isExpired, daysLeft, effectiveStatus, sweep, bannerHTML, DAYS };
+})();
