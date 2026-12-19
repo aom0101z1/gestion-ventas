@@ -1447,9 +1447,68 @@
             opt('ok', '✅', 'Al día', c.ok.length, 0);
     }
 
+    // ── 🧪 Pruebas (19 Dic 2026): todas las fichas en modalidad Prueba, activas o no, para revisarlas,
+    // inactivar las vencidas y borrar las que ya no sirven (solo admin/director; quick-trial.js) ──
+    const trialMode = () => SU.status === 'trial';
+    const TR = { sel: new Set(), busy: false };
+    function trialStudents() {
+        return window.StudentManager.getStudents({ status: 'all' }).filter(s => s.modalidad === 'Prueba')
+            .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+    }
+    function renderTrialBar() {
+        const bar = $('suTrialBar');
+        if (!bar) return;
+        const Q = window.QuickTrial;
+        if (!trialMode() || !Q) { bar.innerHTML = ''; return; }
+        const all = trialStudents();
+        for (const id of [...TR.sel]) if (!all.some(s => s.id === id)) TR.sel.delete(id);
+        const overdue = all.filter(s => s.status !== 'inactive' && Q.isOverdue(s));
+        const old = all.filter(s => (Q.ageDays(s) || 0) > Q.DELETE_DAYS);
+        const act = all.filter(s => s.status !== 'inactive').length;
+        const b = 'width:100%;margin-top:0.35rem;padding:0.45rem;font-size:0.82rem;';
+        bar.innerHTML = `<div style="margin:0.5rem 0;padding:0.6rem;border:1px solid #bae6fd;background:#f0f9ff;border-radius:10px;font-size:0.82rem;color:#0f172a;">
+            <b>🧪 ${all.length} en prueba</b> · ${act} activas · ${overdue.length} con la semana vencida · ${old.length} de más de ${Q.DELETE_DAYS} días
+            ${canToggle() && overdue.length ? `<button type="button" class="su-btn" data-su="trialInactivate" style="background:#f59e0b;${b}" ${TR.busy ? 'disabled' : ''}>⏸ Inactivar las ${overdue.length} vencidas (su código deja de entrar)</button>` : ''}
+            ${Q.canDelete() ? `
+                <button type="button" class="su-btn" data-su="trialPickOld" style="background:#64748b;${b}" ${old.length ? '' : 'disabled'}>☑ Marcar las de más de ${Q.DELETE_DAYS} días (${old.length})</button>
+                <button type="button" class="su-btn" data-su="trialDelete" style="background:#b91c1c;${b}" ${TR.sel.size && !TR.busy ? '' : 'disabled'}>🗑️ Eliminar las marcadas (${TR.sel.size})</button>
+                <div class="su-muted" style="margin-top:0.35rem;">Marca con la casilla las que quieras borrar. Solo se borran fichas en Prueba y sin pagos.</div>` : ''}
+        </div>`;
+    }
+    async function trialInactivateAll() {
+        const Q = window.QuickTrial;
+        if (!Q || !canToggle() || TR.busy) return;
+        const list = trialStudents().filter(s => s.status !== 'inactive' && Q.isOverdue(s));
+        if (!list.length) return;
+        if (!confirm(`¿Inactivar ${list.length} estudiante(s) de prueba con la semana vencida?\n\nSu código de clase deja de entrar. Se puede reactivar después.`)) return;
+        TR.busy = true; renderTrialBar();
+        let n = 0;
+        for (const s of list) { try { if (await Q.inactivate(s.id)) n++; } catch (e) { console.warn('Inactivar prueba:', s.id, e); } }
+        TR.busy = false;
+        notify(`⏸ ${n} prueba(s) inactivada(s)`, 'success');
+        await refresh(SU.selectedId);
+    }
+    async function trialDelete(ids) {
+        const Q = window.QuickTrial;
+        if (!Q || !Q.canDelete() || TR.busy || !ids.length) return;
+        const names = ids.map(id => (window.StudentManager.students.get(id) || {}).nombre || id);
+        if (!confirm(`¿ELIMINAR para siempre ${ids.length} ficha(s) de prueba?\n\n${names.slice(0, 12).join('\n')}${names.length > 12 ? '\n… y ' + (names.length - 12) + ' más' : ''}\n\nNo se puede deshacer. Su código de clase deja de entrar.`)) return;
+        TR.busy = true; renderTrialBar();
+        let ok = 0; const skipped = [];
+        for (const id of ids) {
+            try { const r = await Q.remove(id); if (r.ok) { ok++; TR.sel.delete(id); } else skipped.push(`${(window.StudentManager.students.get(id) || {}).nombre || id}: ${r.why}`); }
+            catch (e) { console.error('Eliminar prueba:', id, e); skipped.push(`${id}: ${e.message || e}`); }
+        }
+        TR.busy = false;
+        notify(`🗑️ ${ok} ficha(s) de prueba eliminada(s)${skipped.length ? ' · no se borraron: ' + skipped.join('; ') : ''}`, skipped.length ? 'warning' : 'success');
+        if (SU.selectedId && !window.StudentManager.students.get(SU.selectedId)) SU.selectedId = null;
+        await refresh(SU.selectedId);
+    }
+
     function filteredStudents() {
         const all = SU.bucket ? bucketStudents()
             : rxContactMode() ? contactStudents()
+            : trialMode() ? trialStudents()
             : window.StudentManager.getStudents({ status: SU.status });
         const q = SU.search.toLowerCase().trim();
         if (!q) return all;
@@ -1554,6 +1613,9 @@
             rxOpt.textContent = RX.error ? '📞 Inactivos · contactar (falta activarla)' : '📞 Inactivos · contactar';
         }
         renderRxBar();
+        const trial = trialMode();
+        if (trial) { const b = $('suBucket'); if (b) { b.disabled = true; b.title = 'La cobranza no aplica a los estudiantes de prueba'; } }
+        renderTrialBar();
         const list = filteredStudents();
         const MAX = 1000;
         // ➡ Siguiente: remember who followed the selected student if it just left the list (e.g. marked as sent)
@@ -1589,6 +1651,24 @@
             }
             if (nc && !SU.bucket) chip = fin ? '<span class="su-chip su-chip-fin" title="Ya terminó el curso: no se le ofrece el mismo curso">🎓 YA TERMINÓ</span>'
                 : '<span class="su-chip su-chip-nc" title="Administración marcó: no contactar">🚫 NO CONTACTAR</span>';
+            if (trial && window.QuickTrial) {
+                const Q = window.QuickTrial, age = Q.ageDays(s), due = Q.dueDate(s);
+                const tchip = inactive ? '<span class="su-chip" style="background:#f3f4f6;color:#4b5563;border-color:#d1d5db;">Inactiva</span>'
+                    : Q.isOverdue(s) ? '<span class="su-chip" style="background:#fef3c7;color:#92400e;border-color:#fde68a;">Vencida</span>'
+                    : '<span class="su-chip" style="background:#e0f2fe;color:#075985;border-color:#bae6fd;">En su semana</span>';
+                return `
+                <div class="su-item${s.id === SU.selectedId ? ' su-item-on' : ''}" data-su="pick" data-id="${esc(s.id)}" style="cursor:pointer;">
+                    <div class="su-item-top">
+                        <span class="su-item-name">${Q.canDelete() ? `<input type="checkbox" data-su="trialSel" data-id="${esc(s.id)}" ${TR.sel.has(s.id) ? 'checked' : ''} style="margin-right:0.35rem;transform:scale(1.25);" title="Marcar para eliminar">` : ''}<span class="su-item-n">${rowIdx + 1}.</span> ${esc(s.nombre || '(sin nombre)')}</span>
+                        <span style="flex-shrink:0;">${tchip}</span>
+                    </div>
+                    <div class="su-item-sub">
+                        ${groups.length ? groups.map(groupChipShort).join(' · ') : '<span class="su-muted">Sin grupo</span>'}
+                        · creada ${s.createdAt ? fmtDate(s.createdAt) : '—'}${age != null ? ` · <b>${age} día${age === 1 ? '' : 's'}</b>` : ''}
+                        ${!inactive && due ? ` · vence ${esc(Q.fmt(due))}` : ''}${s.telefono ? ' · 📱' : ' · sin teléfono'}
+                    </div>
+                </div>`;
+            }
             if (contact) {
                 // 📞 Inactivos · contactar: lo que importa es la decisión y el último contacto, no el cobro
                 const off = lastInactiveEntry(s);
@@ -2952,6 +3032,20 @@
         const id = SU.selectedId;
         try {
             switch (act) {
+                case 'trialSel': { // 🧪 casilla «marcar para eliminar» (no abre la ficha)
+                    if (el.checked) TR.sel.add(el.dataset.id); else TR.sel.delete(el.dataset.id);
+                    renderTrialBar();
+                    break;
+                }
+                case 'trialPickOld': {
+                    const Q = window.QuickTrial;
+                    trialStudents().filter(s => (Q.ageDays(s) || 0) > Q.DELETE_DAYS).forEach(s => TR.sel.add(s.id));
+                    renderList();
+                    break;
+                }
+                case 'trialInactivate': await trialInactivateAll(); break;
+                case 'trialDelete': await trialDelete([...TR.sel]); break;
+                case 'trialDelOne': if (id) await trialDelete([id]); break;
                 case 'pick': selectStudent(el.dataset.id); break;
                 case 'pay': await openPayment(id); break;
                 case 'receipt': openReceiptModal(id); break;
@@ -3288,11 +3382,13 @@
                                 <option value="inactive"${SU.status === 'inactive' ? ' selected' : ''}>Inactivos</option>
                                 <option value="all"${SU.status === 'all' ? ' selected' : ''}>Todos</option>
                                 <option value="contact"${SU.status === 'contact' ? ' selected' : ''}>📞 Inactivos · contactar</option>
+                                <option value="trial"${SU.status === 'trial' ? ' selected' : ''}>🧪 Pruebas</option>
                             </select>
                             <span id="suCount" class="su-muted" style="font-size:0.78rem;white-space:nowrap;"></span>
                         </div>
                         ${isOwnerAccount() ? `<button type="button" class="su-btn" data-su="export" style="background:#0f766e;width:100%;margin-top:0.5rem;" title="Solo lo ve la cuenta admin@ciudadbilingue.com">📤 Extraer listas</button>` : ''}
                         <div id="suRxBar"></div>
+                        <div id="suTrialBar"></div>
                         <select id="suBucket" class="su-input" style="margin-top:0.5rem;" title="Condiciones de cobro (misma regla que Cobros en tutorbox.app)"></select>
                         <label class="su-muted" style="display:flex;gap:0.35rem;align-items:center;font-size:0.8rem;margin-top:0.35rem;">
                             <input type="checkbox" id="suHideSent"${SU.hideSent ? ' checked' : ''}> ocultar enviados hoy
@@ -3312,8 +3408,8 @@
             if (e.target.id === 'suStatus') {
                 SU.status = e.target.value;
                 RX.armed = '';
-                if (SU.status === 'contact') {
-                    // 📞 lista aparte: sin filtro de cobranza, y no se recuerda como vista inicial
+                if (SU.status === 'contact' || SU.status === 'trial') {
+                    // 📞 / 🧪 lista aparte: sin filtro de cobranza, y no se recuerda como vista inicial
                     SU.bucket = '';
                     const b = $('suBucket');
                     if (b) b.value = '';

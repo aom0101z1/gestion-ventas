@@ -26,13 +26,75 @@ console.log('🧪 Loading quick-trial module...');
     const fmt = (iso) => { const [y, m, d] = String(iso || '').slice(0, 10).split('-'); return d ? `${d}/${m}/${y}` : '—'; };
     const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 
-    /** Still a quick trial (not enrolled yet)? */
-    function isQuick(s) { return !!s && s.quickTrial === true && s.modalidad === 'Prueba' && !!s.trialExpiresAt; }
-    /** Quick trial whose week is over. */
-    function isExpired(s) { return isQuick(s) && String(s.trialExpiresAt).slice(0, 10) < todayIso(); }
-    function daysLeft(s) {
-        if (!isQuick(s)) return null;
-        return Math.round((new Date(String(s.trialExpiresAt).slice(0, 10) + 'T12:00:00') - new Date(todayIso() + 'T12:00:00')) / 86400000);
+    // 19 Dic 2026 (fundador: «inactivar a los 7 días y borrar a los 60»). La regla de 7 días vale para
+    // TODA ficha en Prueba creada desde AUTO_FROM (también las de «Clases de prueba»); las anteriores
+    // (32 ese día) no se tocan solas: él las revisa con Felipe en el filtro «🧪 Pruebas».
+    const AUTO_FROM = '2026-12-19';
+    const DELETE_DAYS = 60;
+    const dayDiff = (a, b) => Math.round((new Date(a + 'T12:00:00') - new Date(b + 'T12:00:00')) / 86400000);
+    function isTrial(s) { return !!s && s.modalidad === 'Prueba'; }
+    function isQuick(s) { return isTrial(s) && s.quickTrial === true && !!s.trialExpiresAt; }
+    function createdDay(s) { const c = String((s && s.createdAt) || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(c) ? c : ''; }
+    /** Day the trial runs out: the one written on the ficha, else 7 days after the later of creation / class date. */
+    function dueDate(s) {
+        if (!isTrial(s)) return '';
+        if (s.trialExpiresAt) return String(s.trialExpiresAt).slice(0, 10);
+        const c = createdDay(s), f = /^\d{4}-\d{2}-\d{2}/.test(String(s.trialDate || s.fechaInicio || '')) ? String(s.trialDate || s.fechaInicio).slice(0, 10) : '';
+        const base = f && f > c ? f : c;
+        return base ? addDays(base, DAYS) : '';
+    }
+    function ageDays(s) { const c = createdDay(s); return c ? dayDiff(todayIso(), c) : null; }
+    /** Past its week (any trial, old or new). */
+    function isOverdue(s) { const d = dueDate(s); return !!d && d < todayIso(); }
+    /** Past its week AND under the automatic rule: this is what switches the class account off by itself. */
+    function isExpired(s) { return isOverdue(s) && (s.quickTrial === true || createdDay(s) >= AUTO_FROM); }
+    function daysLeft(s) { const d = dueDate(s); return d ? dayDiff(d, todayIso()) : null; }
+    function canDelete() { return window.userRole === 'admin' || window.userRole === 'director'; }
+    function hasPayments(id) {
+        const pm = window.PaymentManager && window.PaymentManager.payments;
+        if (!pm) return true; // payments not in memory: never delete blind
+        for (const p of pm.values()) if (p && p.studentId === id) return true;
+        return false;
+    }
+    /** Inactivate one trial (reason «Prueba vencida») and switch its class account off. */
+    async function inactivate(id) {
+        const SM = window.StudentManager, s = SM && SM.students.get(id);
+        if (!isTrial(s) || s.status === 'inactive') return false;
+        await SM.toggleStudentStatus(id, { date: todayIso(), reason: 'Prueba vencida', notes: `Pasó la semana de prueba (vencía ${fmt(dueDate(s))}) sin matricularse` });
+        if (typeof window.syncStatusToTutorBox === 'function') window.syncStatusToTutorBox(id);
+        return true;
+    }
+    /**
+     * Delete one trial ficha for good. Only admin/director, only modalidad Prueba, only without payments.
+     * The TutorBox class account is NOT deleted: it is left inactive, so its code no longer enters.
+     */
+    async function remove(id) {
+        const SM = window.StudentManager, s = SM && SM.students.get(id);
+        if (!s) return { ok: false, why: 'no existe' };
+        if (!canDelete()) return { ok: false, why: 'sin permiso' };
+        if (!isTrial(s)) return { ok: false, why: 'no está en Prueba' };
+        if (hasPayments(id)) return { ok: false, why: 'tiene pagos' };
+        const groups = [...new Set([s.grupo, s.grupo2].map(g => String(g == null ? '' : g).trim()).filter(g => g && !isNaN(parseInt(g))))];
+        if (s.tutorboxUid && typeof window.syncStudentToTutorBox === 'function') {
+            try { window.syncStudentToTutorBox(id, { ...s, status: 'inactive' }); } catch (e) { console.warn('TutorBox (aviso):', e && e.message); }
+        }
+        for (const gid of groups) {
+            try {
+                const g = window.GroupsManager2 && window.GroupsManager2.groups && window.GroupsManager2.groups.get(parseInt(gid));
+                if (g && (g.studentIds || []).map(String).includes(String(id))) {
+                    await window.GroupsManager2.saveGroup({ ...g, studentIds: (g.studentIds || []).filter(x => String(x) !== String(id)) });
+                }
+            } catch (e) { console.warn('Grupo (aviso):', e && e.message); }
+        }
+        const db = window.firebaseModules.database;
+        await db.remove(db.ref(window.FirebaseData.database, `students/${id}`));
+        SM.students.delete(id);
+        if (typeof window.logAudit === 'function') {
+            try { await window.logAudit('Estudiante de prueba eliminado', 'student', id, `${s.nombre} - ${s.tipoDoc || ''} ${s.numDoc || ''} · creado ${fmt(createdDay(s))}`,
+                { before: { nombre: s.nombre, documento: `${s.tipoDoc || ''} ${s.numDoc || ''}`, telefono: s.telefono || '', grupo: s.grupo || '', codigo: s.loginCode || '', tutorboxUid: s.tutorboxUid || '' } }); } catch (_) {}
+        }
+        for (const gid of groups) { try { await (window.syncGroupMembersToTutorBox && window.syncGroupMembersToTutorBox(gid)); } catch (_) {} }
+        return { ok: true };
     }
     /** What TutorBox must see: an expired trial is inactive even if nobody has touched the ficha. */
     function effectiveStatus(s) { return isExpired(s) ? 'inactive' : ((s && s.status) || 'active'); }
@@ -50,7 +112,7 @@ console.log('🧪 Loading quick-trial module...');
             if (!isExpired(s) || s.status === 'inactive') continue;
             try {
                 if (canToggle) {
-                    await SM.toggleStudentStatus(s.id, { date: todayIso(), reason: 'Prueba vencida', notes: `Pasó la semana de prueba (vencía ${fmt(s.trialExpiresAt)}) sin matricularse` });
+                    await SM.toggleStudentStatus(s.id, { date: todayIso(), reason: 'Prueba vencida', notes: `Pasó la semana de prueba (vencía ${fmt(dueDate(s))}) sin matricularse` });
                 }
                 // with or without permission on the ficha, the class account stops working
                 if (typeof window.syncStatusToTutorBox === 'function') window.syncStatusToTutorBox(s.id);
@@ -63,17 +125,21 @@ console.log('🧪 Loading quick-trial module...');
 
     // ── banner in the ficha (students-unified.js renderFicha) ─────────────────────────────────
     function bannerHTML(s, canWrite) {
-        if (!s || s.quickTrial !== true || s.modalidad !== 'Prueba') return '';
+        if (!isTrial(s)) return '';
         const left = daysLeft(s);
-        const over = left !== null && left < 0;
-        const when = over ? `La cuenta se inhabilitó: la semana de prueba venció el <b>${fmt(s.trialExpiresAt)}</b>.`
-            : left === 0 ? `La cuenta se inhabilita <b>hoy</b> (${fmt(s.trialExpiresAt)}).`
-            : `La cuenta se inhabilita el <b>${fmt(s.trialExpiresAt)}</b> (${left === 1 ? 'falta 1 día' : 'faltan ' + left + ' días'}).`;
+        if (left === null) return '';
+        const over = left < 0;
+        const when = over && !isExpired(s) && s.status !== 'inactive'
+            ? `Lleva <b>${ageDays(s)} días</b> en prueba y sigue activa (la semana venció el ${fmt(dueDate(s))}). Revísala en el filtro «🧪 Pruebas».`
+            : over ? `La cuenta se inhabilitó: la semana de prueba venció el <b>${fmt(dueDate(s))}</b>.`
+            : left === 0 ? `La cuenta se inhabilita <b>hoy</b> (${fmt(dueDate(s))}).`
+            : `La cuenta se inhabilita el <b>${fmt(dueDate(s))}</b> (${left === 1 ? 'falta 1 día' : 'faltan ' + left + ' días'}).`;
         const kind = s.trialKind === 'nivelacion' ? 'Examen de nivelación' : 'Clase de prueba';
         return `<div style="margin:0.6rem 0;padding:0.7rem 0.9rem;border-radius:10px;border:1px solid ${over ? '#fecaca' : '#bae6fd'};background:${over ? '#fef2f2' : '#f0f9ff'};color:#0f172a;display:flex;gap:0.8rem;align-items:center;flex-wrap:wrap;">
             <div style="flex:1;min-width:240px;">🧪 <b>Estudiante de prueba</b> · ${esc(kind)}${s.loginCode ? ` · código <b>${esc(s.loginCode)}</b>` : ''}<br>
                 <span style="font-size:0.88rem;">${when} Si se inscribe, completa sus datos y deja de vencer.</span></div>
             ${canWrite ? `<button type="button" class="su-btn" data-su="enrollTrial" style="background:#7c3aed;">🎓 Matricular (completar datos)</button>` : ''}
+            ${canWrite && canDelete() ? `<button type="button" class="su-btn" data-su="trialDelOne" style="background:#b91c1c;" title="Borra esta ficha de prueba para siempre. Su código de clase deja de entrar.">🗑️ Eliminar prueba</button>` : ''}
         </div>`;
     }
 
@@ -233,5 +299,5 @@ console.log('🧪 Loading quick-trial module...');
         $('qtOk').onclick = close;
     }
 
-    window.QuickTrial = { open, close, isQuick, isExpired, daysLeft, effectiveStatus, sweep, bannerHTML, DAYS };
+    window.QuickTrial = { open, close, isTrial, isQuick, isExpired, isOverdue, dueDate, ageDays, daysLeft, effectiveStatus, sweep, bannerHTML, inactivate, remove, canDelete, hasPayments, DAYS, DELETE_DAYS, fmt };
 })();
