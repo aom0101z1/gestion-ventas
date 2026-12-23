@@ -46,7 +46,8 @@ function addSchoolButtons() {
         // directors/admins see it, the rest only when ticked in Admin → Ver Permisos.
         { name: 'Documentación', icon: '📁', color: '#0369a1', func: 'Documentacion', perm: 'documentacion' },
         // 🧪 people sent by sales for a test class (trials.js) — badge = pending count
-        { name: 'Clases de prueba', icon: '🧪', color: '#f59e0b', func: 'Trials', perm: 'trials', badge: 'trials' },
+        // 23 Dic 2026 (fundador): escondida, la reemplaza «🧪 Nuevo estudiante (prueba)» en Estudiantes unificado. Los datos (trialRequests) siguen guardados.
+        // { name: 'Clases de prueba', icon: '🧪', color: '#f59e0b', func: 'Trials', perm: 'trials', badge: 'trials' },
         { name: 'Pagos', icon: '💰', color: '#10b981', func: 'Payments', perm: 'payments' },
         { name: 'Tienda', icon: '🏪', color: '#ec4899', func: 'Tienda', perm: 'tienda' },
         { name: 'Finanzas', icon: '💵', color: '#6366f1', func: 'Finance', perm: 'finance' },
