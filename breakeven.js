@@ -279,8 +279,8 @@
             row.costs = row.teacherCost + row.fCost + row.fixed;
             row.result = row.income - row.costs;
             row.arpu = a.size ? row.accrued / a.size : 0;
-            const need = row.teacherSchool + row.fDayCost + row.fixed - (row.other - row.teacherExtra);
-            row.breakeven = (row.hasClass && row.arpu) ? Math.ceil(Math.max(0, need) / row.arpu) : null;
+            // equilibrio de la escuela sola: sin contar lo que dejan los otros ingresos (COATS puede no repetirse)
+            row.breakeven = (row.hasClass && row.arpu) ? Math.ceil((row.teacherSchool + row.fDayCost + row.fixed) / row.arpu) : null;
             months.push(row);
         }
 
@@ -385,8 +385,11 @@
 .be-t tr.off td{color:#94a3b8}
 .be-t td.neg{color:#b91c1c;font-weight:700}.be-t td.pos{color:#047857;font-weight:700}
 .be-t td small{color:#5b6b82}
-.be-t input{width:78px;font:inherit;font-size:.82rem;padding:4px 5px;border:1.5px solid #d6dee8;border-radius:6px;text-align:right}
+.be-t input{width:76px;font:inherit;font-size:.8rem;padding:4px 4px;border:1.5px solid #d6dee8;border-radius:6px;text-align:right;-moz-appearance:textfield;appearance:textfield}
+.be-t input::-webkit-outer-spin-button,.be-t input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .be-t input::placeholder{color:#a8b3c2}
+.be-t.in td{padding:5px 4px}
+.be-t.in td:first-child{padding-left:8px;white-space:normal;min-width:190px;max-width:250px}
 .be-t .cp{font-size:.72rem;padding:2px 6px;border:1px solid #d6dee8;border-radius:6px;background:#fff;cursor:pointer;margin-left:6px}
 .be-in{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:end;margin:8px 0 12px}
 .be-in label{font-size:.74rem;color:#5b6b82;display:flex;flex-direction:column;gap:3px}
@@ -452,14 +455,17 @@ details.be-d summary{cursor:pointer;font-weight:700;font-size:1rem;padding:4px 0
     }
 
     function saveCfg() {
-        clearTimeout(BE.saveTimer);
-        BE.saveTimer = setTimeout(async () => {
-            BE.all['y' + BE.cfg.year] = BE.cfg;
-            lsSet(LS_KEY, JSON.stringify(BE.all));
-            let msg = '✓ Guardado en este navegador';
+        // el año y sus valores se fijan aquí: cambiar de año antes de que salga el guardado no pierde nada
+        const year = BE.cfg.year, cfg = BE.cfg;
+        BE.all['y' + year] = cfg;
+        lsSet(LS_KEY, JSON.stringify(BE.all));
+        BE.saveTimers = BE.saveTimers || {};
+        clearTimeout(BE.saveTimers[year]);
+        BE.saveTimers[year] = setTimeout(async () => {
+            let msg;
             try {
                 if (!BE.cloudOk) { await cloudGet(); BE.cloudOk = true; }
-                await cloudSetYear(BE.cfg.year, BE.cfg);
+                await cloudSetYear(year, cfg);
                 lsSet(LS_SYNC, 'ok');
                 msg = '✓ Guardado en la nube (solo tu cuenta)';
             } catch (e) { lsDel(LS_SYNC); msg = '✓ Guardado en este navegador (la nube no respondió)'; }
@@ -502,7 +508,7 @@ details.be-d summary{cursor:pointer;font-weight:700;font-size:1rem;padding:4px 0
   <label>Horas al mes · grupo de 3 días<input type="number" min="0" data-c="h3" value="${BE.cfg.h3}"></label>
   <label>Horas al mes · 2 días o sábado<input type="number" min="0" data-c="h2" value="${BE.cfg.h2}"></label>
 </div>
-<div class="be-w"><table class="be-t">${head}
+<div class="be-w"><table class="be-t in">${head}
 ${FIXED.map(f => monthInputs('fixed.' + f[0], rec(f[0]), f[1], true)).join('')}
 ${monthInputs('otherIncome', null, 'Otros ingresos (COATS, convenios…)', false)}
 ${monthInputs('extraHours', null, 'Horas dictadas para esos otros ingresos', false)}
@@ -519,7 +525,7 @@ ${monthInputs('hoursReal', (m) => r.months[m].hoursEst || '', 'Horas reales dict
   <label>Después: por día<input type="number" min="0" data-f="b.day" value="${F.b.day || ''}"></label>
   <label>Después: por matriculado<input type="number" min="0" data-f="b.per" value="${F.b.per || ''}"></label>
 </div>
-<div class="be-w"><table class="be-t">${head}
+<div class="be-w"><table class="be-t in">${head}
 ${monthInputs('felipe.days', (m) => m >= num(F.startMonth) ? workDays(BE.cfg.year, m) : 0, 'Días que trabajó (gris = lunes a sábado del mes)', false)}
 </table></div>
 </details>`;
@@ -564,7 +570,8 @@ ${monthInputs('felipe.days', (m) => m >= num(F.startMonth) ? workDays(BE.cfg.yea
         const fixedMonthly = (t.fixed + t.fDayCost) / months;
         const teacherMonthly = t.teacherSchool / months;
         const otherMonthly = otherMargin / months;
-        const beAvg = t.arpu ? Math.ceil(Math.max(0, fixedMonthly + teacherMonthly - otherMonthly) / t.arpu) : 0;
+        const beAvg = t.arpu ? Math.ceil((fixedMonthly + teacherMonthly) / t.arpu) : 0;
+        const beWith = t.arpu ? Math.ceil(Math.max(0, fixedMonthly + teacherMonthly - otherMonthly) / t.arpu) : 0;
         const ltvNet = t.ltv * (1 - teacherShare);
         const missing = t.rentMissing.map(m => MES3[m]).join(', ');
 
@@ -589,7 +596,7 @@ ${missing ? `<div class="be-note">⚠️ No hay arriendo escrito ni registrado e
 </div>
 
 <h3>Mes a mes</h3>
-<p class="h">Valores en miles de pesos. «Caja» es lo que entró ese mes; «Pensiones del mes» es lo pagado por las clases de ese mes (un semestre pagado en enero se reparte en sus meses). Las horas con ✓ son reales; las demás son grupos × horas. «Equilibrio» = estudiantes que hacían falta ese mes para cubrir profesores, sueldo diario de Felipe y costos fijos, ya descontando lo que dejan los otros ingresos.</p>
+<p class="h">Valores en miles de pesos. «Caja» es lo que entró ese mes; «Pensiones del mes» es lo pagado por las clases de ese mes (un semestre pagado en enero se reparte en sus meses). Las horas con ✓ son reales; las demás son grupos × horas. «Equilibrio» = estudiantes que hacían falta ese mes para cubrir los profesores de la escuela, el sueldo diario de Felipe y los costos fijos, sin contar los otros ingresos.</p>
 <div class="be-w"><table class="be-t">
 <tr><th>Mes</th><th>Caja</th><th>Pensiones del mes</th><th>Otros ingresos</th><th>Activos</th><th>Nuevos</th><th>Regresan</th><th>Salen</th><th>% salen</th><th>Grupos</th><th>Est. por grupo</th><th>Horas</th><th>Profesores</th><th>Felipe</th><th>Fijos</th><th>Resultado</th><th>Equilibrio</th></tr>
 ${rows}
@@ -599,7 +606,7 @@ ${rows}
 <h3>Punto de equilibrio</h3>
 <div class="be-box"><ul>
 <li><b>Por grupo:</b> un grupo de 3 días cuesta ${money(rate * num(BE.cfg.h3))} de profesor al mes y cada estudiante de esos grupos pagó en promedio ${money(t.arpu3)}: se paga con <b>${need3 ? dec1(Math.ceil(need3 * 10) / 10) : '—'} estudiantes</b>. Un grupo de 2 días o sábado cuesta ${money(rate * num(BE.cfg.h2))} y cada estudiante pagó ${money(t.arpu2)}: se paga con <b>${need2 ? dec1(Math.ceil(need2 * 10) / 10) : '—'} estudiantes</b>. De ahí en adelante todo va a cubrir los costos fijos.</li>
-<li><b>Toda la escuela:</b> cada mes de clases hay que cubrir ${money(teacherMonthly)} de profesores y ${money(fixedMonthly)} de costos fijos y sueldo diario de Felipe${otherMargin ? `; los otros ingresos ayudan con ${money(otherMonthly)}` : ''}. Con un pago promedio de ${money(t.arpu)} hacen falta <b>${beAvg} estudiantes pagando</b>. El promedio del año fue ${Math.round(t.avgActive)}.</li>
+<li><b>Toda la escuela:</b> cada mes de clases hay que cubrir ${money(teacherMonthly)} de profesores y ${money(fixedMonthly)} de costos fijos y sueldo diario de Felipe. Con un pago promedio de ${money(t.arpu)} hacen falta <b>${beAvg} estudiantes pagando</b>; el promedio del año fue ${Math.round(t.avgActive)}.${otherMargin > 0 ? ` COATS y los otros ingresos dejaron además ${money(otherMargin)} en el año después de pagar a sus profesores; contando eso, el equilibrio baja a ${beWith} estudiantes, pero ese ingreso puede no repetirse.` : ''}</li>
 <li><b>Cada estudiante adicional</b> en un grupo que ya existe deja casi toda su pensión (${money(t.arpu)} al mes), porque el profesor ya está pagado. Llenar grupos (hoy ${dec1(t.perGroup)} por grupo) rinde más que abrir grupos nuevos.</li>
 </ul></div>
 
