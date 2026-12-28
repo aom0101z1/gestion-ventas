@@ -1,0 +1,516 @@
+// breakeven.js — 📊 Punto de equilibrio (28 Dic 2026, fundador)
+// Análisis del negocio SOLO para admin@ciudadbilingue.com: ingresos reales (caja y por mes de
+// clase), estudiantes que entran / salen / cuánto duran, horas enseñadas, costo de profesores,
+// costos fijos, lo que cuesta y lo que trae Felipe, y el punto de equilibrio.
+//
+// Datos (solo lectura): payments, students, grupos2, teachers.
+// Lo que el fundador escribe (arriendo, servicios, tarifas, días de Felipe…) se guarda en este
+// navegador (localStorage) y, si las reglas lo permiten, en ownerAnalysis/breakeven.
+// El cálculo es una función pura: window.BreakEven.compute(data, cfg) (se prueba con node).
+(function () {
+    'use strict';
+
+    const OWNER = 'admin@ciudadbilingue.com';
+    const MES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+    const MES3 = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+    const LS_KEY = 'cb_breakeven_cfg_v1';
+    const CFG_PATH = 'ownerAnalysis/breakeven';
+    const FIXED = [
+        ['arriendo', 'Arriendo'],
+        ['servicios', 'Servicios (luz, agua, internet, celulares)'],
+        ['admin', 'Recepción / administración'],
+        ['marketing', 'Publicidad'],
+        ['plataformas', 'Plataformas y tecnología'],
+        ['otros', 'Otros gastos generales'],
+    ];
+
+    const num = (v) => { const n = Number(v); return isFinite(n) ? n : 0; };
+    const ymKey = (y, m) => y + '-' + String(m + 1).padStart(2, '0');
+    const valid = (p) => p && !p.cancelledAt && p.status !== 'cancelled' && p.status !== 'anulado';
+    const isSchoolStudent = (s) => s && !['Prueba', 'Compañia', 'Escuela'].includes(s.modalidad);
+
+    function defaultCfg(year) {
+        return {
+            year: year,
+            rate: 0,               // 0 = promedio de la tarifa por hora de los profesores activos
+            h3: 24, h2: 16,
+            fixed: {},             // fixed[key][m] = valor del mes
+            otherIncome: {},       // otherIncome[m]
+            g3: {}, g2: {},        // grupos por mes (vacío = estimado)
+            felipe: { a: { day: 0, per: 0 }, b: { day: 0, per: 0 }, changeMonth: 7, startMonth: 1, days: {} },  // los valores los escribe el fundador; no van en el código
+        };
+    }
+
+    // Lunes a sábado del mes
+    function workDays(year, m) {
+        let n = 0; const d = new Date(year, m, 1);
+        while (d.getMonth() === m) { if (d.getDay() !== 0) n++; d.setDate(d.getDate() + 1); }
+        return n;
+    }
+
+    // ───────────────────────── cálculo (puro) ─────────────────────────
+    function compute(data, cfg) {
+        const Y = cfg.year;
+        const students = data.students || {};
+        const groups = data.grupos2 || {};
+        const pays = Object.values(data.payments || {}).filter(valid);
+
+        const groupDays = {};
+        Object.values(groups).forEach(g => { if (g && g.groupId != null) groupDays[String(g.groupId)] = (g.days || []).length; });
+        const groupType = (g) => {
+            if (!g) return 0;
+            if (groupDays[g] != null) return groupDays[g] >= 3 ? 3 : 2;
+            return 2; // nombres antiguos (GSAT…): sábados
+        };
+
+        const tRates = Object.values(data.teachers || {}).filter(t => t && t.status === 'active' && num(t.hourlyRate) > 0).map(t => num(t.hourlyRate));
+        const avgRate = tRates.length ? Math.round(tRates.reduce((a, b) => a + b, 0) / tRates.length) : 18000;
+        const rate = num(cfg.rate) > 0 ? num(cfg.rate) : avgRate;
+
+        // meses de clase pagados por estudiante (todos los años) + dinero
+        const act = {};          // 'YYYY-MM' -> Set(studentId)
+        const accr = {};         // 'YYYY-MM' -> pensión de ese mes de clase
+        const paidTotal = {};    // studentId -> total pagado (todo)
+        const cash = Array.from({ length: 12 }, () => ({ total: 0, pension: 0, adelanto: 0, matricula: 0, otros: 0, n: 0 }));
+        pays.forEach(p => {
+            const amount = num(p.amount);
+            const mi = MES.indexOf(String(p.month || '').toLowerCase().trim());
+            let extra = 0;
+            if (mi < 0) extra = amount;
+            else extra = Math.min(amount, num(p.matriculaAmount) + num(p.certificadoAmount) + num(p.otroAmount));
+            const matricula = mi < 0 ? amount : Math.min(extra, num(p.matriculaAmount));
+            const tuition = amount - extra;
+            paidTotal[p.studentId] = (paidTotal[p.studentId] || 0) + amount;
+            if (mi >= 0 && tuition > 0) {
+                const k = ymKey(num(p.year), mi);
+                (act[k] = act[k] || new Set()).add(p.studentId);
+                accr[k] = (accr[k] || 0) + tuition;
+            }
+            const d = String(p.date || '');
+            if (d.slice(0, 4) === String(Y)) {
+                const c = cash[Number(d.slice(5, 7)) - 1];
+                if (!c) return;
+                c.total += amount; c.n += 1; c.matricula += matricula; c.otros += extra - matricula;
+                if (mi >= 0 && num(p.year) > Y) c.adelanto += tuition; else c.pension += tuition;
+            }
+        });
+
+        const allKeys = Object.keys(act).sort();
+        const firstMonth = {}, lastMonth = {};
+        allKeys.forEach(k => act[k].forEach(s => { if (!firstMonth[s]) firstMonth[s] = k; lastMonth[s] = k; }));
+
+        // meses con clases en el año: los que tienen al menos 20 % del mes más lleno
+        const sizes = MES.map((_, m) => (act[ymKey(Y, m)] || new Set()).size);
+        const maxSize = Math.max.apply(null, sizes.concat([1]));
+        const classMonth = sizes.map(n => n >= Math.max(5, maxSize * 0.2));
+
+        const createdIn = {};  // m -> estudiantes de la escuela creados ese mes del año, con al menos un pago
+        Object.values(students).forEach(s => {
+            const c = String(s.createdAt || '');
+            if (c.slice(0, 4) !== String(Y) || !isSchoolStudent(s) || !paidTotal[s.id]) return;
+            const m = Number(c.slice(5, 7)) - 1;
+            (createdIn[m] = createdIn[m] || []).push(s.id);
+        });
+
+        const F = cfg.felipe || {};
+        const months = [];
+        let prev = null;
+        for (let m = 0; m < 12; m++) {
+            const k = ymKey(Y, m);
+            const a = act[k] || new Set();
+            const row = { m: m, key: k, hasClass: classMonth[m], active: a.size, accrued: accr[k] || 0, cash: cash[m] };
+            // entran / salen (contra el mes de clases anterior)
+            row.nuevos = 0; row.regresan = 0; row.salen = 0; row.salenDef = 0; row.venian = 0; row.churn = null;
+            if (row.hasClass) {
+                a.forEach(s => {
+                    if (prev && prev.set.has(s)) return;
+                    if (firstMonth[s] === k) {
+                        const st = students[s];
+                        if (!prev && st && String(st.createdAt || '').slice(0, 4) < String(Y)) row.venian++; else row.nuevos++;
+                    } else row.regresan++;
+                });
+                if (prev) {
+                    prev.set.forEach(s => { if (!a.has(s)) { row.salen++; if (lastMonth[s] === prev.key) row.salenDef++; } });
+                    row.churn = prev.set.size ? row.salen / prev.set.size : null;
+                }
+                prev = { set: a, key: k };
+            }
+            // grupos y horas
+            const gs = {};
+            a.forEach(s => { const st = students[s]; const g = st && st.grupo ? String(st.grupo) : ''; if (g) gs[g] = (gs[g] || 0) + 1; });
+            const names = Object.keys(gs);
+            row.g3est = row.hasClass ? names.filter(g => groupType(g) === 3).length : 0;
+            row.g2est = row.hasClass ? names.filter(g => groupType(g) === 2).length : 0;
+            const ov3 = cfg.g3 && cfg.g3[m], ov2 = cfg.g2 && cfg.g2[m];
+            row.g3 = (ov3 !== undefined && ov3 !== '' && ov3 !== null) ? num(ov3) : row.g3est;
+            row.g2 = (ov2 !== undefined && ov2 !== '' && ov2 !== null) ? num(ov2) : row.g2est;
+            row.groups = row.g3 + row.g2;
+            row.hours = row.g3 * num(cfg.h3) + row.g2 * num(cfg.h2);
+            row.teacherCost = row.hours * rate;
+            row.perGroup = row.groups ? a.size / row.groups : 0;
+            // Felipe
+            const ids = createdIn[m] || [];
+            const works = m >= num(F.startMonth);
+            const sch = m >= num(F.changeMonth) ? (F.b || {}) : (F.a || {});
+            const dOv = F.days && F.days[m];
+            row.fDays = !works ? 0 : ((dOv !== undefined && dOv !== '' && dOv !== null) ? num(dOv) : workDays(Y, m));
+            row.fNew = ids.length;
+            row.fDayCost = row.fDays * num(sch.day);
+            row.fComm = works ? row.fNew * num(sch.per) : 0;
+            row.fCost = row.fDayCost + row.fComm;
+            row.fBrought = ids.reduce((t, id) => t + (paidTotal[id] || 0), 0);
+            row.fStill = ids.filter(id => lastMonth[id] && lastMonth[id] >= ymKey(Y, 10)).length;
+            // costos fijos y otros ingresos
+            row.fixed = FIXED.reduce((t, f) => t + num(cfg.fixed && cfg.fixed[f[0]] && cfg.fixed[f[0]][m]), 0);
+            row.other = num(cfg.otherIncome && cfg.otherIncome[m]);
+            // resultado (por mes de clase)
+            row.income = row.accrued + row.cash.matricula + row.cash.otros + row.other;
+            row.costs = row.teacherCost + row.fCost + row.fixed;
+            row.result = row.income - row.costs;
+            row.arpu = a.size ? row.accrued / a.size : 0;
+            row.breakeven = row.arpu ? Math.ceil((row.teacherCost + row.fDayCost + row.fixed) / row.arpu) : null;
+            months.push(row);
+        }
+
+        // permanencia: estudiantes con algún mes de clase pagado en el año
+        const yearKeys = MES.map((_, m) => ymKey(Y, m)).filter((k, m) => classMonth[m]);
+        const tenure = {};
+        const yearStudents = new Set();
+        yearKeys.forEach(k => (act[k] || new Set()).forEach(s => yearStudents.add(s)));
+        const tenList = [];
+        yearStudents.forEach(s => { const n = yearKeys.filter(k => act[k] && act[k].has(s)).length; tenure[n] = (tenure[n] || 0) + 1; tenList.push(n); });
+        tenList.sort((a, b) => a - b);
+        const tenAvg = tenList.length ? tenList.reduce((a, b) => a + b, 0) / tenList.length : 0;
+        const tenMed = tenList.length ? tenList[Math.floor(tenList.length / 2)] : 0;
+        // retención del primer mes de clases
+        const cohort = [];
+        if (yearKeys.length) {
+            const base = act[yearKeys[0]] || new Set();
+            yearKeys.forEach(k => { let n = 0; base.forEach(s => { if (act[k] && act[k].has(s)) n++; }); cohort.push({ key: k, n: n, pct: base.size ? n / base.size : 0 }); });
+        }
+        // renovación: de los activos el último mes de clases, cuántos ya pagaron algo del año siguiente
+        let renew = null;
+        if (yearKeys.length) {
+            const lastSet = act[yearKeys[yearKeys.length - 1]] || new Set();
+            let n = 0; lastSet.forEach(s => { if (lastMonth[s] > ymKey(Y, 11)) n++; });
+            renew = { base: lastSet.size, n: n };
+        }
+
+        const cm = months.filter(r => r.hasClass);
+        const sum = (f, list) => (list || months).reduce((t, r) => t + f(r), 0);
+        const avgActive = cm.length ? sum(r => r.active, cm) / cm.length : 0;
+        const tot = {
+            cash: sum(r => r.cash.total), cashAdelanto: sum(r => r.cash.adelanto), cashMatricula: sum(r => r.cash.matricula), cashOtros: sum(r => r.cash.otros),
+            accrued: sum(r => r.accrued), other: sum(r => r.other), income: sum(r => r.income),
+            hours: sum(r => r.hours), teacherCost: sum(r => r.teacherCost), fCost: sum(r => r.fCost), fDayCost: sum(r => r.fDayCost), fComm: sum(r => r.fComm),
+            fNew: sum(r => r.fNew), fBrought: sum(r => r.fBrought), fStill: sum(r => r.fStill), fDays: sum(r => r.fDays),
+            fixed: sum(r => r.fixed), costs: sum(r => r.costs), result: sum(r => r.result),
+            nuevos: sum(r => r.nuevos), regresan: sum(r => r.regresan), salen: sum(r => r.salen), salenDef: sum(r => r.salenDef),
+            avgActive: avgActive, classMonths: cm.length, students: yearStudents.size,
+        };
+        tot.arpu = sum(r => r.active, cm) ? sum(r => r.accrued, cm) / sum(r => r.active, cm) : 0;
+        const churns = cm.filter(r => r.churn !== null).map(r => r.churn);
+        tot.churn = churns.length ? churns.reduce((a, b) => a + b, 0) / churns.length : 0;
+        tot.ltv = tot.arpu * tenAvg;
+        tot.revPerHour = tot.hours ? tot.accrued / tot.hours : 0;
+        tot.perGroup = sum(r => r.groups, cm) ? sum(r => r.active, cm) / sum(r => r.groups, cm) : 0;
+        return { year: Y, rate: rate, avgRate: avgRate, months: months, tot: tot, tenure: tenure, tenAvg: tenAvg, tenMed: tenMed, cohort: cohort, renew: renew, fixedDefined: tot.fixed > 0 };
+    }
+
+    // ───────────────────────── pantalla ─────────────────────────
+    const BE = { data: null, cfg: null, saveTimer: null, savedWhere: '' };
+    const $ = (id) => document.getElementById(id);
+    const money = (n) => '$' + Math.round(num(n)).toLocaleString('es-CO');
+    const mil = (n) => (Math.round(num(n) / 1000)).toLocaleString('es-CO');
+    const pct = (n) => (n === null || n === undefined) ? '—' : (Math.round(n * 1000) / 10).toLocaleString('es-CO') + ' %';
+    const isOwner = () => (window.FirebaseData?.currentUser?.email || '') === OWNER;
+
+    function css() {
+        if ($('beCss')) return;
+        const st = document.createElement('style');
+        st.id = 'beCss';
+        st.textContent = `
+.be{max-width:1380px;margin:0 auto;color:#15233a;font-size:.9rem}
+.be h3{margin:22px 0 4px;font-size:1.12rem}
+.be p.h{margin:0 0 10px;color:#5b6b82;font-size:.84rem;max-width:900px}
+.be-top{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+.be-top select,.be-top button{font:inherit;padding:7px 12px;border-radius:8px;border:1.5px solid #d6dee8;background:#fff;cursor:pointer}
+.be-saved{color:#5b6b82;font-size:.8rem;margin-left:auto}
+.be-k{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+.be-k div{border:1.5px solid #e3e9f0;border-radius:12px;padding:10px 12px;background:#fff}
+.be-k small{display:block;font-size:.68rem;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#5b6b82}
+.be-k b{font-size:1.22rem;display:block;margin:2px 0}
+.be-k span{font-size:.76rem;color:#5b6b82}
+.be-k .good b{color:#047857}.be-k .bad b{color:#b91c1c}
+.be-w{overflow-x:auto;border:1.5px solid #e3e9f0;border-radius:12px;background:#fff}
+.be-t{border-collapse:collapse;width:100%;font-size:.84rem}
+.be-t th{font-size:.68rem;font-weight:700;letter-spacing:.03em;text-transform:uppercase;color:#5b6b82;padding:8px 8px;border-bottom:1.5px solid #d6dee8;text-align:right;white-space:nowrap;background:#f8fafc}
+.be-t td{padding:6px 8px;border-bottom:1px solid #eef2f6;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.be-t th:first-child,.be-t td:first-child{text-align:left;position:sticky;left:0;background:#fff;font-weight:600}
+.be-t th:first-child{background:#f8fafc}
+.be-t tr.tot td{font-weight:700;border-top:2px solid #d6dee8;background:#f8fafc}
+.be-t tr.off td{color:#94a3b8}
+.be-t td.neg{color:#b91c1c;font-weight:700}.be-t td.pos{color:#047857;font-weight:700}
+.be-t input{width:74px;font:inherit;font-size:.82rem;padding:4px 5px;border:1.5px solid #d6dee8;border-radius:6px;text-align:right}
+.be-t input::placeholder{color:#a8b3c2}
+.be-t .cp{font-size:.72rem;padding:2px 6px;border:1px solid #d6dee8;border-radius:6px;background:#fff;cursor:pointer;margin-left:6px}
+.be-in{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:end;margin:8px 0 12px}
+.be-in label{font-size:.74rem;color:#5b6b82;display:flex;flex-direction:column;gap:3px}
+.be-in input,.be-in select{font:inherit;padding:6px 8px;border:1.5px solid #d6dee8;border-radius:8px;width:130px}
+.be-note{background:#fffbeb;border:1px solid #f3dca0;color:#92400e;border-radius:10px;padding:8px 12px;font-size:.84rem;margin:10px 0}
+.be-box{background:#eef6ff;border:1px solid #c7dcf5;border-radius:10px;padding:10px 14px;font-size:.88rem;margin:10px 0;max-width:980px}
+.be-box li{margin:3px 0}
+.be-bar{display:inline-block;height:9px;border-radius:3px;background:#0f8f7f;vertical-align:middle;margin-right:6px}
+details.be-d{border:1.5px solid #e3e9f0;border-radius:12px;padding:8px 14px;background:#fff;margin-top:14px}
+details.be-d summary{cursor:pointer;font-weight:700;font-size:1rem;padding:4px 0}
+@media print{#schoolButtonBar,.be-top button{display:none!important}}
+`;
+        document.head.appendChild(st);
+    }
+
+    async function loadCfg(year) {
+        let all = null;
+        try {
+            const db = window.firebaseModules.database;
+            const snap = await db.get(db.ref(window.FirebaseData.database, CFG_PATH));
+            if (snap.exists()) { all = snap.val(); BE.savedWhere = 'cloud'; }
+        } catch (e) { /* sin permiso en las reglas: se usa este navegador */ }
+        if (!all) { try { all = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch (e) { all = null; } if (all) BE.savedWhere = 'local'; }
+        BE.all = all || {};
+        const base = defaultCfg(year);
+        const saved = BE.all['y' + year] || {};
+        BE.cfg = Object.assign(base, saved, { year: year });
+        BE.cfg.felipe = Object.assign(defaultCfg(year).felipe, saved.felipe || {});
+        ['fixed', 'otherIncome', 'g3', 'g2'].forEach(k => { if (!BE.cfg[k] || typeof BE.cfg[k] !== 'object') BE.cfg[k] = {}; });
+        if (!BE.cfg.felipe.days) BE.cfg.felipe.days = {};
+    }
+
+    function saveCfg() {
+        clearTimeout(BE.saveTimer);
+        BE.saveTimer = setTimeout(async () => {
+            BE.all['y' + BE.cfg.year] = BE.cfg;
+            let where = 'este navegador';
+            try { localStorage.setItem(LS_KEY, JSON.stringify(BE.all)); } catch (e) { where = ''; }
+            try {
+                const db = window.firebaseModules.database;
+                await db.set(db.ref(window.FirebaseData.database, CFG_PATH), JSON.parse(JSON.stringify(BE.all)));
+                where = 'la nube (solo tu cuenta)';
+            } catch (e) { /* reglas sin ese nodo: queda en el navegador */ }
+            const el = $('beSaved');
+            if (el) el.textContent = where ? '✓ Guardado en ' + where : '⚠️ No se pudo guardar';
+        }, 600);
+    }
+
+    async function loadData() {
+        const db = window.firebaseModules.database;
+        const root = window.FirebaseData.database;
+        const names = ['payments', 'students', 'grupos2', 'teachers'];
+        const snaps = await Promise.all(names.map(n => db.get(db.ref(root, n))));
+        const data = {};
+        names.forEach((n, i) => { data[n] = snaps[i].exists() ? snaps[i].val() : {}; });
+        return data;
+    }
+
+    function monthInputs(path, r, placeholderFn, label, withCopy) {
+        // fila de 12 casillas; path = 'fixed.arriendo' | 'otherIncome' | 'g3' | 'g2' | 'felipe.days'
+        const obj = path.split('.').reduce((o, k) => (o && o[k]) || {}, BE.cfg);
+        let h = `<tr><td>${label}${withCopy ? `<button class="cp" data-copy="${path}" title="Copiar el primer valor escrito a todos los meses">→ todos</button>` : ''}</td>`;
+        for (let m = 0; m < 12; m++) {
+            const v = obj[m];
+            h += `<td><input type="number" min="0" data-p="${path}" data-m="${m}" value="${v === undefined || v === null ? '' : v}" placeholder="${placeholderFn ? placeholderFn(m) : ''}"></td>`;
+        }
+        return h + '</tr>';
+    }
+
+    function renderInputs(r) {
+        const F = BE.cfg.felipe;
+        const head = '<tr><th></th>' + MES3.map(m => `<th>${m}</th>`).join('') + '</tr>';
+        const mOpts = (sel) => MES.map((m, i) => `<option value="${i}" ${Number(sel) === i ? 'selected' : ''}>${m}</option>`).join('');
+        return `
+<details class="be-d" open>
+<summary>✏️ Lo que tú escribes (se guarda solo)</summary>
+<p class="h">El CRM sabe lo que entró, pero no sabe tus gastos. Escribe aquí los valores de cada mes, en pesos. Lo que dejes vacío cuenta como cero.</p>
+<div class="be-in">
+  <label>Pago por hora al profesor<input type="number" min="0" data-c="rate" value="${BE.cfg.rate || ''}" placeholder="${r.avgRate} (promedio)"></label>
+  <label>Horas al mes · grupo de 3 días<input type="number" min="0" data-c="h3" value="${BE.cfg.h3}"></label>
+  <label>Horas al mes · 2 días o sábado<input type="number" min="0" data-c="h2" value="${BE.cfg.h2}"></label>
+</div>
+<div class="be-w"><table class="be-t">${head}
+${FIXED.map(f => monthInputs('fixed.' + f[0], r, null, f[1], true)).join('')}
+${monthInputs('otherIncome', r, null, 'Otros ingresos (COATS, convenios…)', true)}
+${monthInputs('g3', r, (m) => r.months[m].g3est, 'Grupos de 3 días (estimado en gris)', false)}
+${monthInputs('g2', r, (m) => r.months[m].g2est, 'Grupos de 2 días o sábado', false)}
+</table></div>
+<h3 style="font-size:1rem">Felipe</h3>
+<div class="be-in">
+  <label>Empezó en<select data-f="startMonth">${mOpts(F.startMonth)}</select></label>
+  <label>Antes: por día<input type="number" min="0" data-f="a.day" value="${F.a.day}"></label>
+  <label>Antes: por matriculado<input type="number" min="0" data-f="a.per" value="${F.a.per}"></label>
+  <label>El cambio fue desde<select data-f="changeMonth">${mOpts(F.changeMonth)}</select></label>
+  <label>Después: por día<input type="number" min="0" data-f="b.day" value="${F.b.day}"></label>
+  <label>Después: por matriculado<input type="number" min="0" data-f="b.per" value="${F.b.per}"></label>
+</div>
+<div class="be-w"><table class="be-t">${head}
+${monthInputs('felipe.days', r, (m) => m >= num(F.startMonth) ? workDays(BE.cfg.year, m) : 0, 'Días que trabajó (gris = lunes a sábado del mes)', false)}
+</table></div>
+</details>`;
+    }
+
+    function renderResults(r) {
+        const t = r.tot;
+        const cls = (n) => n < 0 ? 'neg' : 'pos';
+        const rows = r.months.map(x => `
+<tr class="${x.hasClass ? '' : 'off'}"><td>${MES3[x.m]}</td>
+<td>${mil(x.cash.total)}</td><td>${mil(x.accrued)}</td><td>${x.active || '—'}</td>
+<td>${x.hasClass ? x.nuevos + (x.venian ? ' <span title="Venían de antes del año">(+' + x.venian + ')</span>' : '') : '—'}</td>
+<td>${x.hasClass ? x.regresan : '—'}</td><td>${x.hasClass ? x.salen : '—'}</td><td>${x.hasClass ? pct(x.churn) : '—'}</td>
+<td>${x.groups || '—'}</td><td>${x.groups ? (Math.round(x.perGroup * 10) / 10).toLocaleString('es-CO') : '—'}</td><td>${x.hours || '—'}</td>
+<td>${mil(x.teacherCost)}</td><td>${mil(x.fCost)}</td><td>${mil(x.fixed)}</td>
+<td class="${cls(x.result)}">${mil(x.result)}</td><td>${x.hasClass && x.breakeven ? x.breakeven : '—'}</td></tr>`).join('');
+
+        const maxTen = Math.max.apply(null, Object.values(r.tenure).concat([1]));
+        const tenRows = Object.keys(r.tenure).map(Number).sort((a, b) => a - b).map(n =>
+            `<tr><td>${n} ${n === 1 ? 'mes' : 'meses'}</td><td style="text-align:left"><span class="be-bar" style="width:${Math.round(r.tenure[n] / maxTen * 220)}px"></span>${r.tenure[n]}</td><td>${pct(r.tenure[n] / t.students)}</td></tr>`).join('');
+        const cohRows = r.cohort.map(c => `<td>${c.n}<br><small>${pct(c.pct)}</small></td>`).join('');
+        const cohHead = r.cohort.map(c => `<th>${MES3[Number(c.key.slice(5)) - 1]}</th>`).join('');
+
+        const fRows = r.months.map(x => `
+<tr class="${x.fDays || x.fNew ? '' : 'off'}"><td>${MES3[x.m]}</td><td>${x.fDays}</td><td>${x.fNew}</td>
+<td>${mil(x.fDayCost)}</td><td>${mil(x.fComm)}</td><td>${mil(x.fCost)}</td>
+<td>${x.fNew ? mil(x.fCost / x.fNew) : '—'}</td><td>${mil(x.fBrought)}</td>
+<td>${x.fNew ? x.fStill : '—'}</td><td class="${cls(x.fBrought - x.fCost)}">${x.fCost ? (Math.round(x.fBrought / x.fCost * 10) / 10).toLocaleString('es-CO') + ' ×' : '—'}</td></tr>`).join('');
+
+        const price3 = 290000, price2 = 210000;
+        const need3 = r.rate * num(BE.cfg.h3) / price3, need2 = r.rate * num(BE.cfg.h2) / price2;
+        const margin = t.accrued ? (t.accrued - t.teacherCost) / t.accrued : 0;
+        const fixedMonthly = t.classMonths ? (t.fixed + t.fDayCost) / t.classMonths : 0;
+        const teacherMonthly = t.classMonths ? t.teacherCost / t.classMonths : 0;
+        const beAvg = t.arpu ? Math.ceil((fixedMonthly + teacherMonthly) / t.arpu) : 0;
+
+        return `
+${r.fixedDefined ? '' : '<div class="be-note">⚠️ Todavía no has escrito arriendo, servicios ni gastos generales. El «resultado» de abajo solo descuenta profesores y Felipe; no es la ganancia real hasta que llenes esas casillas.</div>'}
+<h3>El año ${r.year} en una mirada</h3>
+<div class="be-k">
+  <div><small>Entró a caja</small><b>${money(t.cash)}</b><span>De eso, ${money(t.cashAdelanto)} son pagos adelantados del año siguiente</span></div>
+  <div><small>Pensiones de las clases del año</small><b>${money(t.accrued)}</b><span>Lo pagado por los meses de clase de ${r.year}</span></div>
+  <div><small>Matrículas · libros y otros</small><b>${money(t.cashMatricula)} · ${money(t.cashOtros)}</b><span>Cobrados durante el año</span></div>
+  <div><small>Estudiantes que pagaron</small><b>${t.students}</b><span>Promedio por mes: ${Math.round(t.avgActive)}</span></div>
+  <div><small>Pago promedio por estudiante al mes</small><b>${money(t.arpu)}</b><span>Cada estudiante deja ${money(t.ltv)} en el año (${(Math.round(r.tenAvg * 10) / 10).toLocaleString('es-CO')} meses en promedio)</span></div>
+  <div><small>Salen cada mes</small><b>${pct(t.churn)}</b><span>${t.salen} salidas en el año · ${t.salenDef} no volvieron</span></div>
+  <div><small>Horas enseñadas</small><b>${Math.round(t.hours).toLocaleString('es-CO')}</b><span>Entra ${money(t.revPerHour)} por hora · el profesor cuesta ${money(r.rate)}</span></div>
+  <div><small>Estudiantes por grupo</small><b>${(Math.round(t.perGroup * 10) / 10).toLocaleString('es-CO')}</b><span>Promedio del año</span></div>
+  <div><small>Profesores</small><b>${money(t.teacherCost)}</b><span>${pct(t.accrued ? t.teacherCost / t.accrued : 0)} de las pensiones · queda ${pct(margin)}</span></div>
+  <div><small>Felipe</small><b>${money(t.fCost)}</b><span>${t.fNew} matriculados · ${money(t.fNew ? t.fCost / t.fNew : 0)} por cada uno</span></div>
+  <div><small>Costos fijos escritos</small><b>${money(t.fixed)}</b><span>Arriendo, servicios, administración…</span></div>
+  <div class="${t.result < 0 ? 'bad' : 'good'}"><small>Resultado del año</small><b>${money(t.result)}</b><span>Ingresos de las clases del año menos todos los costos</span></div>
+</div>
+
+<h3>Mes a mes</h3>
+<p class="h">Valores en miles de pesos. «Caja» es lo que entró ese mes; «Pensiones del mes» es lo pagado por las clases de ese mes (un semestre pagado en enero se reparte en sus meses). «Equilibrio» = estudiantes que hacían falta ese mes para cubrir profesores, sueldo diario de Felipe y costos fijos.</p>
+<div class="be-w"><table class="be-t">
+<tr><th>Mes</th><th>Caja</th><th>Pensiones del mes</th><th>Activos</th><th>Nuevos</th><th>Regresan</th><th>Salen</th><th>% salen</th><th>Grupos</th><th>Est. por grupo</th><th>Horas</th><th>Profesores</th><th>Felipe</th><th>Fijos</th><th>Resultado</th><th>Equilibrio</th></tr>
+${rows}
+<tr class="tot"><td>Año</td><td>${mil(t.cash)}</td><td>${mil(t.accrued)}</td><td>${Math.round(t.avgActive)}</td><td>${t.nuevos}</td><td>${t.regresan}</td><td>${t.salen}</td><td>${pct(t.churn)}</td><td></td><td>${(Math.round(t.perGroup * 10) / 10).toLocaleString('es-CO')}</td><td>${Math.round(t.hours).toLocaleString('es-CO')}</td><td>${mil(t.teacherCost)}</td><td>${mil(t.fCost)}</td><td>${mil(t.fixed)}</td><td class="${cls(t.result)}">${mil(t.result)}</td><td>${beAvg || '—'}</td></tr>
+</table></div>
+
+<h3>Punto de equilibrio</h3>
+<div class="be-box"><ul>
+<li><b>Por grupo:</b> un grupo de 3 días le cuesta a la escuela ${money(r.rate * num(BE.cfg.h3))} de profesor al mes; con la pensión 2027 (${money(price3)}) se paga con <b>${(Math.ceil(need3 * 10) / 10).toLocaleString('es-CO')} estudiantes</b>. Un grupo de 2 días o sábado cuesta ${money(r.rate * num(BE.cfg.h2))}; con ${money(price2)} se paga con <b>${(Math.ceil(need2 * 10) / 10).toLocaleString('es-CO')} estudiantes</b>. Del tercero en adelante todo va a cubrir los costos fijos.</li>
+<li><b>Toda la escuela:</b> con los grupos de este año, cada mes hay que cubrir ${money(teacherMonthly)} de profesores más ${money(fixedMonthly)} de fijos y sueldo diario de Felipe. Con un pago promedio de ${money(t.arpu)} hacen falta <b>${beAvg} estudiantes pagando</b>. El promedio del año fue ${Math.round(t.avgActive)}.</li>
+<li><b>Cada estudiante adicional</b> en un grupo que ya existe deja casi toda su pensión (${money(t.arpu)} al mes), porque el profesor ya está pagado. Llenar grupos rinde más que abrir grupos nuevos.</li>
+</ul></div>
+
+<h3>Cuánto duran los estudiantes</h3>
+<p class="h">Meses de clase pagados en ${r.year} por cada estudiante. Promedio ${(Math.round(r.tenAvg * 10) / 10).toLocaleString('es-CO')} meses; la mitad duró ${r.tenMed} meses o menos.${r.renew ? ` De los ${r.renew.base} activos en el último mes de clases, ${r.renew.n} ya pagaron algo del año siguiente.` : ''}</p>
+<div class="be-w" style="max-width:560px"><table class="be-t"><tr><th>Duración</th><th style="text-align:left">Estudiantes</th><th>%</th></tr>${tenRows}</table></div>
+<p class="h" style="margin-top:12px">De los que estaban en el primer mes de clases, cuántos seguían pagando cada mes:</p>
+<div class="be-w"><table class="be-t"><tr><th>Mes</th>${cohHead}</tr><tr><td>Siguen</td>${cohRows}</tr></table></div>
+
+<h3>Felipe: lo que cuesta y lo que trae</h3>
+<p class="h">Valores en miles de pesos. «Matriculados» = fichas nuevas creadas ese mes que pagaron algo (sin COATS, convenios ni pruebas). «Han pagado» = todo lo que esos estudiantes han pagado hasta hoy. El CRM no sabe quién cerró cada venta, así que aquí cuentan todas las matrículas nuevas.</p>
+<div class="be-w"><table class="be-t">
+<tr><th>Mes</th><th>Días</th><th>Matriculados</th><th>Sueldo por días</th><th>Comisiones</th><th>Costo total</th><th>Costo por matriculado</th><th>Han pagado</th><th>Siguen al final</th><th>Trae / cuesta</th></tr>
+${fRows}
+<tr class="tot"><td>Año</td><td>${t.fDays}</td><td>${t.fNew}</td><td>${mil(t.fDayCost)}</td><td>${mil(t.fComm)}</td><td>${mil(t.fCost)}</td><td>${t.fNew ? mil(t.fCost / t.fNew) : '—'}</td><td>${mil(t.fBrought)}</td><td>${t.fStill}</td><td class="${cls(t.fBrought - t.fCost)}">${t.fCost ? (Math.round(t.fBrought / t.fCost * 10) / 10).toLocaleString('es-CO') + ' ×' : '—'}</td></tr>
+</table></div>
+
+<div class="be-note" style="margin-top:18px"><b>Cómo leer esto.</b> Los pagos anulados no cuentan. Los grupos y las horas son un estimado: se cuentan los grupos que tenían al menos un estudiante pagando ese mes, según el grupo que hoy tiene cada ficha (el CRM no guarda el historial de grupos); corrígelos arriba si sabes el número real. COATS y los convenios no tienen pagos en el CRM: escríbelos en «Otros ingresos» y suma sus grupos.</div>`;
+    }
+
+    function recalc() {
+        const r = compute(BE.data, BE.cfg);
+        BE.last = r;
+        const el = $('beResults');
+        if (el) el.innerHTML = renderResults(r);
+        return r;
+    }
+
+    function setPath(path, m, value) {
+        const parts = path.split('.');
+        let o = BE.cfg;
+        parts.forEach(k => { if (!o[k] || typeof o[k] !== 'object') o[k] = {}; o = o[k]; });
+        if (value === '') delete o[m]; else o[m] = num(value);
+    }
+
+    function wire(root) {
+        root.addEventListener('input', (e) => {
+            const el = e.target;
+            if (el.dataset.p) setPath(el.dataset.p, el.dataset.m, el.value);
+            else if (el.dataset.c) BE.cfg[el.dataset.c] = num(el.value);
+            else if (el.dataset.f) {
+                const parts = el.dataset.f.split('.');
+                if (parts.length === 2) BE.cfg.felipe[parts[0]][parts[1]] = num(el.value);
+                else BE.cfg.felipe[parts[0]] = num(el.value);
+            } else return;
+            saveCfg(); recalc();
+        });
+        root.addEventListener('change', (e) => {
+            if (e.target.id === 'beYear') { open(Number(e.target.value)); }
+        });
+        root.addEventListener('click', (e) => {
+            const b = e.target.closest('[data-copy]');
+            if (b) {
+                const path = b.dataset.copy;
+                const inputs = Array.from(root.querySelectorAll(`input[data-p="${path}"]`));
+                const first = inputs.find(i => i.value !== '');
+                if (!first) return;
+                inputs.forEach(i => { i.value = first.value; setPath(path, i.dataset.m, first.value); });
+                saveCfg(); recalc();
+            }
+            if (e.target.id === 'bePrint') window.print();
+        });
+    }
+
+    async function open(year) {
+        const box = $('breakEvenContainer');
+        if (!box) return;
+        if (!isOwner()) { box.innerHTML = '<div style="padding:3rem;text-align:center">🔒 Este módulo es solo para la cuenta principal.</div>'; return; }
+        css();
+        box.innerHTML = '<div style="text-align:center;padding:3rem"><div class="loading-spinner"></div><p>Leyendo pagos y estudiantes…</p></div>';
+        try {
+            if (!BE.data) BE.data = await loadData();
+            await loadCfg(year);
+            const r = compute(BE.data, BE.cfg);
+            const now = new Date().getFullYear();
+            const years = [];
+            for (let y = 2025; y <= now + 1; y++) years.push(y);
+            box.innerHTML = `<div class="be">
+<div class="be-top">
+  <label>Año <select id="beYear">${years.map(y => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
+  <button id="bePrint">🖨️ Imprimir</button>
+  <span class="be-saved" id="beSaved">${BE.savedWhere === 'cloud' ? 'Tus valores vienen de la nube' : BE.savedWhere === 'local' ? 'Tus valores están guardados en este navegador' : ''}</span>
+</div>
+<div id="beResults"></div>
+<div id="beInputs">${renderInputs(r)}</div>
+</div>`;
+            if (!box.dataset.wired) { wire(box); box.dataset.wired = '1'; }
+            recalc();
+        } catch (err) {
+            console.error('BreakEven', err);
+            box.innerHTML = `<div style="padding:2rem;color:#b91c1c">No se pudo cargar el análisis: ${String(err && err.message || err)}</div>`;
+        }
+    }
+
+    window.BreakEven = { compute: compute, defaultCfg: defaultCfg, workDays: workDays, _html: (data, cfg) => { BE.cfg = cfg; const r = compute(data, cfg); return renderInputs(r) + renderResults(r); } };
+    window.loadBreakEvenTab = function () { const d = new Date(); BE.data = null; open(d.getMonth() < 2 ? d.getFullYear() - 1 : d.getFullYear()); };
+})();
