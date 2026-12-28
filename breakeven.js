@@ -21,11 +21,12 @@
     // fila · etiqueta · categorías de Finanzas (gastos del negocio) que la alimentan cuando no se escribe nada
     const FIXED = [
         ['arriendo', 'Arriendo', /^arriendo( local)?$/],
-        ['servicios', 'Servicios (luz, agua, internet, celulares)', /^(internet|celulares|luz|agua) negocio$/],
+        // 28 Dic 2026 (fundador): «servicios» incluye agua, luz, internet, celulares, dominios, Google, Claude, nube y correos; el aseo va aparte
+        ['servicios', 'Servicios y plataformas (agua, luz, internet, celulares, dominios, nube, correos)', /^((internet|celulares|luz|agua) negocio|tecnologia|dominios)$/],
+        ['aseo', 'Aseo (limpieza y utensilios)', /^aseo elementos$/],
         ['admin', 'Recepción / administración', /^angelica$/],
         ['marketing', 'Publicidad', /^marketing$/],
-        ['plataformas', 'Plataformas y tecnología', /^(tecnologia|dominios)$/],
-        ['otros', 'Otros gastos generales', /^(mantenimiento|aseo elementos|papeleria|materiales|otros negocio|otros|uber business|plantas negocio)$/],
+        ['otros', 'Otros gastos generales', /^(mantenimiento|papeleria|materiales|otros negocio|otros|uber business|plantas negocio)$/],
     ];
     const MONTH_MAPS = ['otherIncome', 'extraHours', 'g3', 'g2', 'hoursReal'];
     const SEMESTER_TYPES = ['academicSemester', 'semester', 'annual'];
