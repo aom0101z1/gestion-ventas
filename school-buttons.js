@@ -60,6 +60,8 @@ function addSchoolButtons() {
         { name: 'Empleados 2.0', icon: '👔', color: '#14b8a6', func: 'Employees', perm: 'employees', directorOnly: true },
         { name: 'Profesores 2.0', icon: '👩‍🏫', color: '#f59e0b', func: 'Teachers', perm: 'teachers' },
         { name: 'Asistencia', icon: '📋', color: '#ef4444', func: 'Attendance', perm: 'attendance' },
+        // 📊 análisis del negocio (breakeven.js, 28 Dic 2026): SOLO admin@ciudadbilingue.com, sin excepción por permisos.
+        { name: 'Punto de equilibrio', icon: '📊', color: '#1e293b', func: 'BreakEven', perm: 'breakEven', ownerOnly: true },
         // App module removed — replaced by TutorBox tab in top menu
     ];
 
@@ -94,6 +96,9 @@ function addSchoolButtons() {
 
         if (isSales && !module.salesOk) return; // sales role: only salesOk modules
 
+        // Owner-only: the founder's account and nobody else (no explicit grants)
+        if (module.ownerOnly && userEmail !== 'admin@ciudadbilingue.com') return;
+
         // Skip admin-only modules (only admin@ciudadbilingue.com, or an explicit grant)
         if (module.adminOnly) {
             if (userEmail !== 'admin@ciudadbilingue.com' && !explicit(module.perm)) {
@@ -113,7 +118,7 @@ function addSchoolButtons() {
         }
 
         // Module permission (Admin → Ver Permisos)
-        if (!module.adminOnly && !module.directorOnly && !allowed(module.perm)) {
+        if (!module.adminOnly && !module.directorOnly && !module.ownerOnly && !allowed(module.perm)) {
             console.log(`🚫 Skipping ${module.name} - module not permitted`);
             return;
         }
@@ -228,7 +233,7 @@ function openModule(moduleName) {
     // Create header
     container.innerHTML = `
         <div style="background: #f3f4f6; padding: 1rem; border-bottom: 1px solid #e5e7eb; display: flex; justify-content: space-between; align-items: center;">
-            <h2 style="margin: 0;">${moduleName === 'Trials' ? '🧪 Clases de prueba' : moduleName === 'StudentsUnified' ? '🧑‍🎓 Estudiantes unificado' : moduleName === 'GruposActivos' ? '📚 Grupos activos' : moduleName === 'Documentacion' ? '📁 Documentación' : `📚 ${moduleName} Module`}</h2>
+            <h2 style="margin: 0;">${moduleName === 'Trials' ? '🧪 Clases de prueba' : moduleName === 'StudentsUnified' ? '🧑‍🎓 Estudiantes unificado' : moduleName === 'GruposActivos' ? '📚 Grupos activos' : moduleName === 'Documentacion' ? '📁 Documentación' : moduleName === 'BreakEven' ? '📊 Punto de equilibrio' : `📚 ${moduleName} Module`}</h2>
             <button onclick="document.getElementById('schoolModuleView').style.display='none'"
                     style="padding: 0.5rem 1rem; background: #dc2626; color: white; border: none; border-radius: 4px; cursor: pointer;">
                 ✖️ Cerrar
