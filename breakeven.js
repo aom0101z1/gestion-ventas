@@ -643,6 +643,7 @@ ${t.fCost ? `<div class="be-box"><ul>
         BE.last = r;
         const el = $('beResults');
         if (el) el.innerHTML = renderResults(r);
+        renderSim();
         return r;
     }
 
@@ -689,7 +690,7 @@ ${t.fCost ? `<div class="be-box"><ul>
         css();
         box.innerHTML = '<div style="text-align:center;padding:3rem"><div class="loading-spinner"></div><p>Leyendo pagos y estudiantes…</p></div>';
         try {
-            if (!BE.data) { BE.data = await loadData(); await loadAll(); }
+            if (!BE.data) { BE.data = await loadData(); await loadAll(); await loadSim(); }
             BE.cfg = cfgForYear(year);
             const r = compute(BE.data, BE.cfg);
             const now = new Date().getFullYear();
@@ -703,6 +704,7 @@ ${t.fCost ? `<div class="be-box"><ul>
 </div>
 <div id="beResults"></div>
 <div id="beInputs">${renderInputs(r)}</div>
+<div id="beSim"></div>
 </div>`;
             if (!box.dataset.wired) { wire(box); box.dataset.wired = '1'; }
             recalc();
@@ -712,8 +714,86 @@ ${t.fCost ? `<div class="be-box"><ul>
         }
     }
 
+    // ── Simulador del año siguiente: parte de lo que pasó este año y deja cambiar cada supuesto ──
+    const SIM_PATH = 'ownerAnalysis/breakevenSim';
+    const SIM_FIELDS = [
+        ['start', 'Estudiantes que siguen al empezar'], ['nuevos', 'Nuevos cada mes'], ['churn', '% que sale cada mes'],
+        ['pago', 'Pago promedio al mes por estudiante'], ['porGrupo', 'Estudiantes por grupo'], ['horasGrupo', 'Horas al mes por grupo'],
+        ['tarifa', 'Pago por hora al profesor'], ['fijos', 'Costos fijos al mes'], ['fDia', 'Felipe: por día'], ['fDias', 'Felipe: días al mes'],
+        ['fPer', 'Felipe: por matriculado'], ['otros', 'Otros ingresos al mes (convenios)'],
+    ];
+    function simDefaults(r, cfg) {
+        const t = r.tot, cls = r.months.filter(x => x.hasClass), last = cls[cls.length - 1] || {}, tail = cls.slice(-5);
+        const g = cls.reduce((a, x) => a + num(x.groups), 0), h = cls.reduce((a, x) => a + num(x.hoursSchool), 0);
+        const fb = (cfg && cfg.felipe && cfg.felipe.b) || {};
+        return {
+            start: num(last.active), nuevos: tail.length ? Math.round(tail.reduce((a, x) => a + num(x.fNew), 0) / tail.length) : 0,
+            churn: Math.round(num(t.churn) * 1000) / 10, pago: Math.round(num(t.arpu) / 1000) * 1000,
+            porGrupo: Math.round(num(t.perGroup) * 10) / 10, horasGrupo: g ? Math.round(h / g) : 0,
+            tarifa: h ? Math.round(num(t.teacherSchool) / h / 100) * 100 : 0, fijos: Math.round(num(t.fixed) / 12 / 1000) * 1000,
+            fDia: num(fb.day), fDias: 26, fPer: num(fb.per), otros: 0,
+        };
+    }
+    function simulate(p) {
+        const rows = []; let active = 0, acc = 0;
+        for (let m = 0; m < 12; m++) {
+            const cls = m >= 1 && m <= 10;   // clases de febrero a noviembre
+            const nuevos = cls ? num(p.nuevos) : 0;
+            if (cls) active = (m === 1 ? num(p.start) : active * (1 - num(p.churn) / 100)) + nuevos;
+            const act = cls ? active : 0;
+            const groups = act && num(p.porGrupo) ? Math.ceil(act / num(p.porGrupo)) : 0;
+            const income = act * num(p.pago) + (cls ? num(p.otros) : 0);
+            const prof = groups * num(p.horasGrupo) * num(p.tarifa);
+            const felipe = num(p.fDias) * num(p.fDia) + nuevos * num(p.fPer);
+            const result = income - prof - felipe - num(p.fijos);
+            acc += result;
+            rows.push({ m: m, active: act, groups: groups, income: income, prof: prof, felipe: felipe, fijos: num(p.fijos), result: result, acc: acc });
+        }
+        const margin = num(p.pago) - (num(p.porGrupo) ? num(p.horasGrupo) * num(p.tarifa) / num(p.porGrupo) : 0);
+        const need = (num(p.fijos) + num(p.fDias) * num(p.fDia)) * 12 / 10;
+        return { rows: rows, total: acc, margin: margin, breakeven: margin > 0 ? Math.ceil(need / margin) : null };
+    }
+    function renderSim() {
+        const el = $('beSim'); if (!el || !BE.last) return;
+        const year = BE.cfg.year + 1, def = simDefaults(BE.last, BE.cfg);
+        BE.simSaved = BE.simSaved || {};
+        const saved = toObj(BE.simSaved['y' + year]);
+        const p = Object.assign({}, def); Object.keys(saved).forEach(k => { if (hasVal(saved[k])) p[k] = num(saved[k]); });
+        const s = simulate(p), k = (n) => Math.round(n / 1000).toLocaleString('es-CO');
+        const firstOk = s.rows.find(x => x.active && x.result >= 0);
+        const body = el.querySelector('#beSimOut');
+        const out = `<div class="be-box"><ul style="margin:0;padding-left:18px">
+<li>Resultado de ${year} con estos supuestos: <b style="color:${s.total >= 0 ? '#047857' : '#b91c1c'}">${money(s.total)}</b>.</li>
+<li>Cada estudiante deja <b>${money(s.margin)}</b> al mes después de pagar a su profesor. ${s.breakeven ? `Hacen falta <b>${s.breakeven} estudiantes pagando</b> cada mes de clases para cubrir fijos y sueldo de Felipe de todo el año.` : 'Con ese pago y ese tamaño de grupo el estudiante no alcanza a pagar a su profesor.'}</li>
+<li>${firstOk ? `El primer mes que da positivo es <b>${MES[firstOk.m]}</b>.` : 'Ningún mes de clases da positivo.'} Termina noviembre con <b>${Math.round(s.rows[10].active)} estudiantes</b>.</li></ul></div>
+<div class="be-w"><table class="be-t"><tr><th>Mes</th><th>Estudiantes</th><th>Grupos</th><th>Ingresos</th><th>Profesores</th><th>Felipe</th><th>Fijos</th><th>Resultado</th><th>Acumulado</th></tr>
+${s.rows.map(x => `<tr><td>${MES3[x.m]}</td><td>${x.active ? Math.round(x.active) : '—'}</td><td>${x.groups || '—'}</td><td>${k(x.income)}</td><td>${k(x.prof)}</td><td>${k(x.felipe)}</td><td>${k(x.fijos)}</td><td style="color:${x.result >= 0 ? '#047857' : '#b91c1c'}">${k(x.result)}</td><td style="color:${x.acc >= 0 ? '#047857' : '#b91c1c'}">${k(x.acc)}</td></tr>`).join('')}
+</table></div><p style="font-size:.78rem;color:#5b6b82">Valores en miles de pesos. Clases de febrero a noviembre; los fijos y Felipe se pagan los 12 meses.</p>`;
+        if (body && el.dataset.year === String(year)) { body.innerHTML = out; return; }
+        el.dataset.year = String(year);
+        el.innerHTML = `<details class="be-d" open><summary>🔮 Simulador ${year}</summary>
+<p style="font-size:.84rem;color:#5b6b82">En gris está lo que pasó en ${year - 1}. Cambia cualquier casilla y mira qué pasa; lo que escribas se guarda solo. Borra la casilla para volver al valor de ${year - 1}.</p>
+<div class="be-in">${SIM_FIELDS.map(f => `<label>${f[1]}<input type="number" step="any" data-s="${f[0]}" value="${hasVal(saved[f[0]]) ? saved[f[0]] : ''}" placeholder="${def[f[0]]}"></label>`).join('')}</div>
+<div id="beSimOut">${out}</div></details>`;
+        if (!el.dataset.wired) {
+            el.dataset.wired = '1';
+            el.addEventListener('input', (e) => {
+                const key = e.target.dataset.s; if (!key) return;
+                const y = Number(el.dataset.year), o = toObj(BE.simSaved['y' + y]);
+                if (e.target.value === '') delete o[key]; else o[key] = num(e.target.value);
+                BE.simSaved['y' + y] = o;
+                renderSim();
+                clearTimeout(BE.simTimer);
+                BE.simTimer = setTimeout(() => { dbm().set(dbr(SIM_PATH + '/y' + y), JSON.parse(JSON.stringify(o))).catch(() => {}); }, 600);
+            });
+        }
+    }
+    async function loadSim() {
+        try { const snap = await dbm().get(dbr(SIM_PATH)); BE.simSaved = snap.exists() ? toObj(snap.val()) : {}; } catch (e) { BE.simSaved = {}; }
+    }
+
     window.BreakEven = {
-        compute: compute, defaultCfg: defaultCfg, normalizeCfg: normalizeCfg, mergeOver: mergeOver, workDays: workDays,
+        simulate: simulate, simDefaults: simDefaults, compute: compute, defaultCfg: defaultCfg, normalizeCfg: normalizeCfg, mergeOver: mergeOver, workDays: workDays,
         _html: (data, cfg) => { BE.cfg = cfg; const r = compute(data, cfg); return renderInputs(r) + renderResults(r); },
     };
     window.loadBreakEvenTab = function () { const d = new Date(); BE.data = null; open(d.getMonth() < 2 ? d.getFullYear() - 1 : d.getFullYear()); };
