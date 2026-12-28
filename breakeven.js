@@ -28,7 +28,7 @@
         ['marketing', 'Publicidad', /^marketing$/],
         ['otros', 'Otros gastos generales', /^(mantenimiento|papeleria|materiales|otros negocio|otros|uber business|plantas negocio)$/],
     ];
-    const MONTH_MAPS = ['otherIncome', 'extraHours', 'g3', 'g2', 'hoursReal'];
+    const MONTH_MAPS = ['otherIncome', 'extraHours', 'g3', 'g2', 'hoursReal', 'teacherPaid'];
     const SEMESTER_TYPES = ['academicSemester', 'semester', 'annual'];
 
     const num = (v) => { const n = Number(v); return isFinite(n) ? n : 0; };
@@ -53,7 +53,7 @@
             otherIncome: {},       // otros ingresos por mes (COATS, convenios…)
             extraHours: {},        // horas dictadas para esos otros ingresos
             g3: {}, g2: {},        // grupos por mes (vacío = estimado)
-            hoursReal: {},         // horas reales de la escuela (vacío = grupos × horas)
+            hoursReal: {}, teacherPaid: {},         // horas reales de la escuela (vacío = grupos × horas)
             felipe: { a: { day: 0, per: 0 }, b: { day: 0, per: 0 }, changeMonth: 7, startMonth: 1, days: {} },  // los valores los escribe el fundador; no van en el código
         };
     }
@@ -251,6 +251,9 @@
             row.hours = row.hoursSchool + row.extraHours;
             row.teacherSchool = row.hoursSchool * rAvg;
             row.teacherExtra = row.extraHours * (single || avgRate);
+            const tp = cfg.teacherPaid && cfg.teacherPaid[m];   // pago real del mes, si se sabe
+            row.teacherIsReal = hasVal(tp);
+            if (row.teacherIsReal) { row.teacherExtra = Math.min(row.teacherExtra, num(tp)); row.teacherSchool = num(tp) - row.teacherExtra; }
             row.teacherCost = row.teacherSchool + row.teacherExtra;
             row.perGroup = row.groups ? a.size / row.groups : 0;
             // Felipe
@@ -516,6 +519,7 @@ ${monthInputs('extraHours', null, 'Horas dictadas para esos otros ingresos', fal
 ${monthInputs('g3', (m) => r.months[m].g3est || '', 'Grupos de 3 días', false)}
 ${monthInputs('g2', (m) => r.months[m].g2est || '', 'Grupos de 2 días o sábado', false)}
 ${monthInputs('hoursReal', (m) => r.months[m].hoursEst || '', 'Horas reales dictadas (si las sabes)', false)}
+${monthInputs('teacherPaid', null, 'Pago real a profesores (si lo sabes)', false)}
 </table></div>
 <h3 style="font-size:1rem">Felipe</h3>
 <div class="be-in">
