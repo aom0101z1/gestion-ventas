@@ -319,6 +319,10 @@
       "referencias": {
         ".read": "(auth != null && (auth.token.email === 'admin@ciudadbilingue.com' || (root.child('users').child(auth.uid).child('profile').child('role').exists() && root.child('users').child(auth.uid).child('profile').child('status').val() !== 'blocked' && root.child('users').child(auth.uid).child('profile').child('status').val() !== 'deleted'))) && (root.child('users').child(auth.uid).child('profile').child('role').val() === 'admin' || root.child('users').child(auth.uid).child('profile').child('role').val() === 'director' || auth.token.email === 'admin@ciudadbilingue.com' || root.child('users').child(auth.uid).child('permissions').child('modules').child('documentacion').val() === true)"
       }
+    },
+    "ownerAnalysis": {
+      ".read": "auth != null && auth.token.email === 'admin@ciudadbilingue.com'",
+      ".write": "auth != null && auth.token.email === 'admin@ciudadbilingue.com'"
     }
   }
 }
