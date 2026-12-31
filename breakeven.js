@@ -643,7 +643,7 @@ ${t.fCost ? `<div class="be-box"><ul>
         BE.last = r;
         const el = $('beResults');
         if (el) el.innerHTML = renderResults(r);
-        renderSim();
+        renderSim(); renderPers();
         return r;
     }
 
@@ -690,7 +690,7 @@ ${t.fCost ? `<div class="be-box"><ul>
         css();
         box.innerHTML = '<div style="text-align:center;padding:3rem"><div class="loading-spinner"></div><p>Leyendo pagos y estudiantes…</p></div>';
         try {
-            if (!BE.data) { BE.data = await loadData(); await loadAll(); await loadSim(); }
+            if (!BE.data) { BE.data = await loadData(); await loadAll(); await loadSim(); await loadPers(); }
             BE.cfg = cfgForYear(year);
             const r = compute(BE.data, BE.cfg);
             const now = new Date().getFullYear();
@@ -703,6 +703,7 @@ ${t.fCost ? `<div class="be-box"><ul>
   <span class="be-saved" id="beSaved">${BE.savedMsg}</span>
 </div>
 <div id="beResults"></div>
+<div id="bePers"></div>
 <div id="beInputs">${renderInputs(r)}</div>
 <div id="beSim"></div>
 </div>`;
@@ -792,8 +793,59 @@ ${s.rows.map(x => `<tr><td>${MES3[x.m]}</td><td>${x.active ? Math.round(x.active
         try { const snap = await dbm().get(dbr(SIM_PATH)); BE.simSaved = snap.exists() ? toObj(snap.val()) : {}; } catch (e) { BE.simSaved = {}; }
     }
 
+    // ── Gastos personales del fundador: aparte del negocio; se pueden sumar o no al resultado ──
+    const PERS_PATH = 'ownerAnalysis/breakevenPersonal';
+    const PERS_FIELDS = [
+        ['renta', 'Arriendo del apartamento'], ['servicios', 'Servicios públicos (agua, luz, gas)'], ['internet', 'Internet y televisión'],
+        ['celular', 'Celular'], ['alimentacion', 'Alimentación'], ['transporte', 'Transporte'], ['mascotas', 'Mascotas'],
+        ['salud', 'Salud y medicinas'], ['seguridad', 'Seguridad social propia'], ['educacion', 'Educación'], ['vestuario', 'Ropa y calzado'],
+        ['aseo', 'Aseo y hogar'], ['recreacion', 'Recreación'], ['familia', 'Apoyo a familiares'], ['seguros', 'Seguros'],
+        ['deudas', 'Cuotas de deudas'], ['impuestos', 'Impuestos'], ['otros', 'Otros'],
+    ];
+    function persTotals(o) {
+        const items = toObj(o && o.items);
+        const month = PERS_FIELDS.reduce((a, f) => a + num(items[f[0]]), 0);
+        return { month: month, year: month * 12 };
+    }
+    function renderPers() {
+        const el = $('bePers'); if (!el || !BE.last) return;
+        const year = BE.cfg.year;
+        BE.persSaved = BE.persSaved || {};
+        const o = toObj(BE.persSaved['y' + year]), items = toObj(o.items), t = persTotals(o), res = BE.last.tot.result;
+        const left = res - t.year;
+        const out = `<div class="be-box"><ul style="margin:0;padding-left:18px">
+<li>Gastos personales: <b>${money(t.month)}</b> al mes · <b>${money(t.year)}</b> al año.</li>
+${o.include ? `<li>Resultado del negocio en ${year}: ${money(res)}. Después de tus gastos personales queda <b style="color:${left >= 0 ? '#047857' : '#b91c1c'}">${money(left)}</b> (${money(left / 12)} al mes).</li>` : `<li>No están restados del resultado del año. Marca la casilla para verlos restados.</li>`}
+</ul></div>`;
+        const body = el.querySelector('#bePersOut');
+        if (body && el.dataset.year === String(year)) { body.innerHTML = out; return; }
+        el.dataset.year = String(year);
+        el.innerHTML = `<details class="be-d" open><summary>🏠 Gastos personales ${year}</summary>
+<p style="font-size:.84rem;color:#5b6b82">Valor de cada mes, en pesos. Van aparte del negocio; se guardan solos y solo los ve tu cuenta.</p>
+<label style="display:flex;align-items:center;gap:8px;font-weight:600;margin:8px 0"><input type="checkbox" id="bePersInc" ${o.include ? 'checked' : ''} style="width:18px;height:18px"> Restar mis gastos personales del resultado del año</label>
+<div class="be-in">${PERS_FIELDS.map(f => `<label>${f[1]}<input type="number" step="any" data-g="${f[0]}" value="${hasVal(items[f[0]]) ? items[f[0]] : ''}"></label>`).join('')}</div>
+<div id="bePersOut">${out}</div></details>`;
+        if (!el.dataset.wired) {
+            el.dataset.wired = '1';
+            const onChange = (e) => {
+                const y = Number(el.dataset.year), cur = toObj(BE.persSaved['y' + y]); cur.items = toObj(cur.items);
+                if (e.target.id === 'bePersInc') cur.include = !!e.target.checked;
+                else if (e.target.dataset.g) { if (e.target.value === '') delete cur.items[e.target.dataset.g]; else cur.items[e.target.dataset.g] = num(e.target.value); }
+                else return;
+                BE.persSaved['y' + y] = cur;
+                renderPers();
+                clearTimeout(BE.persTimer);
+                BE.persTimer = setTimeout(() => { dbm().set(dbr(PERS_PATH + '/y' + y), JSON.parse(JSON.stringify(cur))).catch(() => {}); }, 600);
+            };
+            el.addEventListener('input', onChange);
+        }
+    }
+    async function loadPers() {
+        try { const snap = await dbm().get(dbr(PERS_PATH)); BE.persSaved = snap.exists() ? toObj(snap.val()) : {}; } catch (e) { BE.persSaved = {}; }
+    }
+
     window.BreakEven = {
-        simulate: simulate, simDefaults: simDefaults, compute: compute, defaultCfg: defaultCfg, normalizeCfg: normalizeCfg, mergeOver: mergeOver, workDays: workDays,
+        persTotals: persTotals, simulate: simulate, simDefaults: simDefaults, compute: compute, defaultCfg: defaultCfg, normalizeCfg: normalizeCfg, mergeOver: mergeOver, workDays: workDays,
         _html: (data, cfg) => { BE.cfg = cfg; const r = compute(data, cfg); return renderInputs(r) + renderResults(r); },
     };
     window.loadBreakEvenTab = function () { const d = new Date(); BE.data = null; open(d.getMonth() < 2 ? d.getFullYear() - 1 : d.getFullYear()); };
